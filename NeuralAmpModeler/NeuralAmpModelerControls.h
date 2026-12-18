@@ -1910,7 +1910,9 @@ public:
     auto chooseFileFunc = [this, loadFileFunc](IControl* pCaller) {
       if (IsDisabled() || pCaller->IsDisabled())
         return;
-      if (std::string_view(pCaller->As<IVButtonControl>()->GetLabelStr()) == mDefaultLabelStr.Get())
+      // Nothing selected: open the menu so a model (or folder) is picked explicitly.
+      // Never auto-load on a mere click of the picker when the browser is library-driven.
+      if (std::string_view(pCaller->As<IVButtonControl>()->GetLabelStr()) == mDefaultLabelStr.Get() && !IsLibraryDriven())
       {
         loadFileFunc(pCaller);
       }

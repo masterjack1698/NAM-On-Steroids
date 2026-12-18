@@ -2846,11 +2846,8 @@ void NeuralAmpModeler::_UpdateLinkAndBrowserAvailability()
     if (auto* leftNamCtrl = dynamic_cast<NAMFileBrowserControl*>(pGraphics->GetControlWithTag(kCtrlTagModelFileBrowser)))
     {
       leftNamCtrl->SetStereoMode(isStereo);
-#ifdef NAM_PICK_DIRECTORY
-      leftNamCtrl->SetDefaultLabelStr(isStereo ? "Select left model directory..." : "Select model directory...");
-#else
-      leftNamCtrl->SetDefaultLabelStr(isStereo ? "Select left model..." : "Select model...");
-#endif
+      // Nothing selected yet: point at the library instead of auto-loading a model.
+      leftNamCtrl->SetDefaultLabelStr("Pick or add models from the library");
       leftNamCtrl->SetTargetAndDrawRECTs(isStereo ? modelLeftArea : modelArea);
       leftNamCtrl->SetDisabled(!namActive);
       leftNamCtrl->SetDirty(false);
@@ -2858,11 +2855,7 @@ void NeuralAmpModeler::_UpdateLinkAndBrowserAvailability()
     if (auto* rightNamCtrl = dynamic_cast<NAMFileBrowserControl*>(pGraphics->GetControlWithTag(kCtrlTagModelRightFileBrowser)))
     {
       rightNamCtrl->SetStereoMode(isStereo);
-#ifdef NAM_PICK_DIRECTORY
-      rightNamCtrl->SetDefaultLabelStr("Select right model directory...");
-#else
-      rightNamCtrl->SetDefaultLabelStr("Select right model...");
-#endif
+      rightNamCtrl->SetDefaultLabelStr("Pick or add models from the library");
       rightNamCtrl->SetTargetAndDrawRECTs(modelRightArea);
       bool rightNamDisabled = !namActive || !isStereo || namLink;
       rightNamCtrl->SetDisabled(rightNamDisabled);

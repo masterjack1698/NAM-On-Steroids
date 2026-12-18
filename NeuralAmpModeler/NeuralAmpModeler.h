@@ -1707,6 +1707,24 @@ private:
   bool _GetGlobalInternalPresetBankPath(std::filesystem::path& path) const;
   void _LoadGlobalInternalPresetBank();
   void _SaveGlobalInternalPresetBank() const;
+
+  // Folder library: global JSON shared by every instance of the plugin (step 1: storage only)
+  struct LibraryFolder
+  {
+    std::string path;
+    std::string label;
+    std::string lastUsed;
+    std::string lastFile;
+  };
+  bool _GetGlobalDataPath(std::filesystem::path& path, const char* fileName) const;
+  void _LoadFolderLibrary();
+  void _SaveFolderLibrary() const;
+  void _AddLibraryFolder(const std::string& path, const std::string& lastFileName = "");
+  void _RemoveLibraryFolder(int index);
+  void _RecordLibraryUsage(const std::string& path, const std::string& fileName);
+  const std::vector<LibraryFolder>& GetLibraryFolders() const { return mLibraryFolders; }
+  std::vector<LibraryFolder> mLibraryFolders;
+
   void _ApplyParamNormalizedFromMidi(int paramIdx, double normalizedValue);
   bool _MidiMessageMatchesSelectedChannel(const iplug::IMidiMsg& msg) const;
   void _MarkInternalPresetUIDirty();

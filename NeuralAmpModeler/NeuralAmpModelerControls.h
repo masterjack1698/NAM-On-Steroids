@@ -5,8 +5,11 @@
 #include <cmath> // std::round
 #include <cstdlib> // std::strtod
 #include <cstdio> // FILE, fclose
+#include <functional>
 #include <sstream> // std::stringstream
+#include <string>
 #include <unordered_map> // std::unordered_map
+#include <vector>
 #include "IControls.h"
 #include "IPlugPaths.h"
 
@@ -26,6 +29,21 @@ enum class NAMBrowserState
 {
   Empty, // when no file loaded, show "Get" button
   Loaded // when file loaded, show "Clear" button
+};
+
+// A folder entry exposed to the file-browser control by the plugin's global folder library.
+struct NAMLibraryFolderEntry
+{
+  std::string path;
+  std::string label;
+};
+
+// Special menu tags for the library actions. File items use tags >= 0 (index into the file
+// list) and folder submenus use tag -1, so these negative values are safe.
+enum NAMLibraryMenuTags
+{
+  kLibAddFolderTag = -3,
+  kLibRemoveFolderTag = -4
 };
 
 // Where the corner button on the plugin (settings, close settings) goes
@@ -1482,7 +1500,7 @@ public:
                         IFileDialogCompletionHandlerFunc ch, const IVStyle& style, const ISVG& loadSVG,
                         const ISVG& clearSVG, const ISVG& leftSVG, const ISVG& rightSVG, const IBitmap& bitmap,
                         const ISVG& globeSVG, const char* getButtonLabel, const char* getButtonURL, int paramIdx = kNoParameter)
-  : IDirBrowseControlBase(bounds, fileExtension, false, false)
+  : IDirBrowseControlBase(bounds, fileExtension, false, true)
   , mClearMsgTag(clearMsgTag)
   , mDefaultLabelStr(labelStr)
   , mCompletionHandlerFunc(ch)
@@ -1543,9 +1561,59 @@ public:
     }
   }
 
+  // Wire this control to the plugin's global folder library. When getFolders is provided the
+  // control becomes library-driven: the popup lists library folders (with their .nam files as
+  // submenus) plus "Add folder..." / "Remove folder..." actions.
+  void SetLibraryCallbacks(std::function<std::vector<NAMLibraryFolderEntry>()> getFolders,
+                          std::function<void(const std::string&)> addFolder,
+                          std::function<void(int)> removeFolder,
+                          std::function<void(const std::string&, const std::string&)> recordUsage)
+  {
+    mGetLibraryFolders = std::move(getFolders);
+    mAddLibraryFolder = std::move(addFolder);
+    mRemoveLibraryFolder = std::move(removeFolder);
+    mRecordLibraryUsage = std::move(recordUsage);
+  }
+
+  bool IsLibraryDriven() const { return mGetLibraryFolders != nullptr; }
+
+  // Rebuild the browsed path list from the library folders and rescan, preserving the current
+  // file selection when possible.
+  void PopulateLibrary()
+  {
+    if (!IsLibraryDriven())
+      return;
+
+    WDL_String keepFile;
+    if (mSelectedItemIndex >= 0)
+      GetSelectedFile(keepFile);
+
+    ClearPathList();
+    const auto folders = mGetLibraryFolders();
+    for (const auto& f : folders)
+      AddPath(f.path.c_str(), f.label.c_str());
+    SetupMenu();
+
+    if (keepFile.GetLength())
+      SetSelectedFile(keepFile.Get());
+    else if (NItems() > 0)
+      SelectFirstFile();
+  }
+
   void SetupMenu()
   {
     IDirBrowseControlBase::SetupMenu();
+
+    if (IsLibraryDriven())
+    {
+      // Append the library actions after the folder submenus. The tag (not the index) marks
+      // these as library actions; index -1 appends at the end.
+      mMainMenu.AddSeparator();
+      mMainMenu.AddItem(new IPopupMenu::Item("Add folder...", IPopupMenu::Item::kNoFlags, kLibAddFolderTag));
+      if (mGetLibraryFolders && !mGetLibraryFolders().empty())
+        mMainMenu.AddItem(new IPopupMenu::Item("Remove folder...", IPopupMenu::Item::kNoFlags, kLibRemoveFolderTag));
+    }
+
     const int nItems = mMainMenu.NItems();
     if (nItems <= 33)
     {
@@ -1657,16 +1725,86 @@ public:
 
   void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override
   {
-    if (pSelectedMenu)
-    {
-      IPopupMenu::Item* pItem = pSelectedMenu->GetChosenItem();
+    if (!pSelectedMenu)
+      return;
 
-      if (pItem)
+    IPopupMenu::Item* pItem = pSelectedMenu->GetChosenItem();
+    if (!pItem)
+      return;
+
+    // The transient "remove folder" menu: its item tags are library-folder indices.
+    if (pSelectedMenu == &mRemoveFolderMenu)
+    {
+      const int folderIdx = pItem->GetTag();
+      mRemoveFolderMenu.Clear();
+      if (folderIdx >= 0 && mRemoveLibraryFolder)
       {
-        mSelectedItemIndex = mItems.Find(pItem);
-        LoadFileAtCurrentIndex();
+        mRemoveLibraryFolder(folderIdx);
+        PopulateLibrary();
       }
+      return;
     }
+
+    const int tag = pItem->GetTag();
+
+    if (tag == kLibAddFolderTag)
+    {
+      AddFolderViaPrompt();
+      return;
+    }
+
+    if (tag == kLibRemoveFolderTag)
+    {
+      ShowRemoveFolderMenu();
+      return;
+    }
+
+    mSelectedItemIndex = mItems.Find(pItem);
+    LoadFileAtCurrentIndex();
+  }
+
+  // Prompt for a directory, add it to the library, then refresh the browsed list.
+  void AddFolderViaPrompt()
+  {
+    if (!mAddLibraryFolder)
+      return;
+
+    auto* ui = GetUI();
+    if (ui == nullptr)
+      return;
+
+    WDL_String startDir; // PromptForDirectory takes a non-const reference
+    ui->PromptForDirectory(startDir, [this](const WDL_String& fileName, const WDL_String& path) {
+      if (path.GetLength())
+      {
+        mAddLibraryFolder(path.Get());
+        PopulateLibrary();
+      }
+    });
+  }
+
+  // Open a transient popup listing the library folders so one can be removed.
+  void ShowRemoveFolderMenu()
+  {
+    if (!mRemoveLibraryFolder || !mGetLibraryFolders)
+      return;
+
+    auto* ui = GetUI();
+    if (ui == nullptr)
+      return;
+
+    const auto folders = mGetLibraryFolders();
+    if (folders.empty())
+      return;
+
+    mRemoveFolderMenu.Clear();
+    for (int i = 0; i < static_cast<int>(folders.size()); i++)
+    {
+      // Tag = folder index; the menu is rebuilt each time it is shown.
+      mRemoveFolderMenu.AddItem(new IPopupMenu::Item(folders[i].label.c_str(), IPopupMenu::Item::kNoFlags, i));
+    }
+
+    ui->CreatePopupMenu(*this, mRemoveFolderMenu, GetRECT());
   }
 
   void OnAttached() override
@@ -1702,6 +1840,36 @@ public:
     auto loadFileFunc = [this](IControl* pCaller) {
       if (IsDisabled() || pCaller->IsDisabled())
         return;
+
+      if (IsLibraryDriven())
+      {
+        // Library-driven: load the currently selected file from the library list. If the list is
+        // empty, prompt for a directory, add it to the library, then load its first file.
+        if (NItems() > 0)
+        {
+          if (mSelectedItemIndex < 0)
+            SelectFirstFile();
+          LoadFileAtCurrentIndex();
+          return;
+        }
+
+        WDL_String startDir;
+        pCaller->GetUI()->PromptForDirectory(startDir, [this](const WDL_String& fileName, const WDL_String& path) {
+          if (path.GetLength())
+          {
+            if (mAddLibraryFolder)
+              mAddLibraryFolder(path.Get());
+            PopulateLibrary();
+            if (NItems() > 0)
+            {
+              SelectFirstFile();
+              LoadFileAtCurrentIndex();
+            }
+          }
+        });
+        return;
+      }
+
       WDL_String fileName;
       WDL_String path;
       GetSelectedFileDirectory(path);
@@ -1748,8 +1916,12 @@ public:
       }
       else
       {
+        if (IsLibraryDriven())
+          PopulateLibrary(); // refresh folder list from the library
+        else
+          SetupMenu();
+
         CheckSelectedItem();
-        SetupMenu();
 
         if (!mMainMenu.HasSubMenus())
         {
@@ -1786,6 +1958,9 @@ public:
 
     // initialize control visibility
     SetBrowserState(NAMBrowserState::Empty);
+
+    if (IsLibraryDriven())
+      PopulateLibrary(); // build the browsed list from the library so arrows work immediately
   }
 
   void LoadFileAtCurrentIndex(const WDL_String* pickedFile = nullptr, const WDL_String* pickedDirectory = nullptr)
@@ -1793,8 +1968,17 @@ public:
     if (mSelectedItemIndex > -1 && mSelectedItemIndex < NItems())
     {
       WDL_String fileName, path;
-      GetSelectedFile(fileName);
+      GetSelectedFile(fileName); // full path to the selected file
       mFileNameControl->SetLabelAndTooltipEllipsizing(fileName);
+
+      if (IsLibraryDriven() && mRecordLibraryUsage)
+      {
+        WDL_String dir(fileName), name(fileName);
+        name.get_filepart();
+        dir.remove_filepart(true);
+        mRecordLibraryUsage(std::string(dir.Get()), std::string(name.Get()));
+      }
+
       mCompletionHandlerFunc(fileName, path);
       return;
     }
@@ -1842,8 +2026,13 @@ public:
 
         if (pathStr.empty())
         {
-          ClearPathList();
-          SetupMenu();
+          if (IsLibraryDriven())
+            PopulateLibrary();
+          else
+          {
+            ClearPathList();
+            SetupMenu();
+          }
           mFileNameControl->SetLabelAndTooltipEllipsizing(mDefaultLabelStr);
           SetBrowserState(NAMBrowserState::Empty);
           break;
@@ -1853,9 +2042,14 @@ public:
         fileName.get_filepart();
         directory.remove_filepart(true);
 
-        ClearPathList();
-        AddPath(directory.Get(), "");
-        SetupMenu();
+        if (IsLibraryDriven())
+          PopulateLibrary();
+        else
+        {
+          ClearPathList();
+          AddPath(directory.Get(), "");
+          SetupMenu();
+        }
         SetSelectedFile(fullPath.Get());
         mFileNameControl->SetLabelAndTooltipEllipsizing(fileName.GetLength() ? fileName : fullPath);
         SetBrowserState(NAMBrowserState::Loaded);
@@ -1916,6 +2110,14 @@ private:
   NAMGetButtonControl* mGetButton = nullptr;
   int mParamIdx = kNoParameter;
   bool mIsStereoMode = false;
+
+  // Global folder-library wiring (null when the control is not library-driven, e.g. IR browsers).
+  std::function<std::vector<NAMLibraryFolderEntry>()> mGetLibraryFolders;
+  std::function<void(const std::string&)> mAddLibraryFolder;
+  std::function<void(int)> mRemoveLibraryFolder;
+  std::function<void(const std::string&, const std::string&)> mRecordLibraryUsage;
+  IPopupMenu mRemoveFolderMenu; // transient menu listing folders to remove (kept as a member
+                                // because popup implementations may hold a pointer to it)
 };
 
 class NAMMeterControl : public IVPeakAvgMeterControl<2>, public IBitmapBase

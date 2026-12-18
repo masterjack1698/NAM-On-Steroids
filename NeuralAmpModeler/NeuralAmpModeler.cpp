@@ -307,6 +307,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   NAMSetPhaseMulticoreRuntimeSettings(mPhaseMulticoreEnabledParam.load(), mPhaseMulticoreRequestedThreadsParam.load(), 4);
   MakeDefaultPreset("Default");
   _LoadGlobalInternalPresetBank();
+  _LoadFolderLibrary();
 
   mNoiseGateTrigger.AddListener(&mNoiseGateGain);
 
@@ -523,20 +524,52 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
 #endif
     // Getting started page listing additional resources
     const char* const getUrl = "https://www.neuralampmodeler.com/users#comp-marb84o5";
-    pGraphics->AttachControl(
-      new NAMFileBrowserControl(modelLeftArea, kMsgTagClearModel, defaultNamFileString.c_str(), "nam",
-                                loadModelCompletionHandler, style, fileSVG, crossSVG, leftArrowSVG, rightArrowSVG,
-                                fileBackgroundBitmap, globeSVG, "Get NAM Models", getUrl, kNAMToggle),
-      kCtrlTagModelFileBrowser);
+
+    // Wire the two NAM browsers to the global folder library. IR browsers keep the plain file picker.
+    const auto wireLibraryBrowser = [this](NAMFileBrowserControl* browser) {
+      browser->SetLibraryCallbacks(
+        [this]() -> std::vector<NAMLibraryFolderEntry> {
+          std::vector<NAMLibraryFolderEntry> entries;
+          entries.reserve(mLibraryFolders.size());
+          for (const auto& f : mLibraryFolders)
+            entries.push_back(NAMLibraryFolderEntry{f.path, f.label});
+          return entries;
+        },
+        [this](const std::string& path) { _AddLibraryFolder(path); },
+        [this](int index) { _RemoveLibraryFolder(index); },
+        [this](const std::string& dir, const std::string& fileName) {
+          if (dir.empty())
+            return;
+          for (const auto& folder : mLibraryFolders)
+          {
+            const std::string& folderPath = folder.path;
+            const bool inside = dir == folderPath ||
+              (dir.size() > folderPath.size() &&
+               dir.compare(0, folderPath.size(), folderPath) == 0 &&
+               (dir[folderPath.size()] == '\\' || dir[folderPath.size()] == '/'));
+            if (inside)
+            {
+              _RecordLibraryUsage(folderPath, fileName);
+              return;
+            }
+          }
+        });
+    };
+
+    auto* modelBrowser = new NAMFileBrowserControl(modelLeftArea, kMsgTagClearModel, defaultNamFileString.c_str(), "nam",
+                                                  loadModelCompletionHandler, style, fileSVG, crossSVG, leftArrowSVG, rightArrowSVG,
+                                                  fileBackgroundBitmap, globeSVG, "Get NAM Models", getUrl, kNAMToggle);
+    wireLibraryBrowser(modelBrowser);
+    pGraphics->AttachControl(modelBrowser, kCtrlTagModelFileBrowser);
 
     pGraphics->AttachControl(new NAMIconSwitchControl(namLinkArea, linkSVG, kNAMLink), kCtrlTagNAMLink)
       ->SetTooltip("Link Left and Right NAM models");
 
-    pGraphics->AttachControl(
-      new NAMFileBrowserControl(modelRightArea, kMsgTagClearModelRight, defaultNamFileString.c_str(), "nam",
-                                loadModelRightCompletionHandler, style, fileSVG, crossSVG, leftArrowSVG, rightArrowSVG,
-                                fileBackgroundBitmap, globeSVG, "Get NAM Models", getUrl, kNAMToggle),
-      kCtrlTagModelRightFileBrowser);
+    auto* modelRightBrowser = new NAMFileBrowserControl(modelRightArea, kMsgTagClearModelRight, defaultNamFileString.c_str(), "nam",
+                                                        loadModelRightCompletionHandler, style, fileSVG, crossSVG, leftArrowSVG, rightArrowSVG,
+                                                        fileBackgroundBitmap, globeSVG, "Get NAM Models", getUrl, kNAMToggle);
+    wireLibraryBrowser(modelRightBrowser);
+    pGraphics->AttachControl(modelRightBrowser, kCtrlTagModelRightFileBrowser);
 
 
 
@@ -1522,7 +1555,7 @@ void NeuralAmpModeler::_UnserializeApplyInternalPresetState(const nlohmann::json
   _MarkInternalPresetUIDirty();
 }
 
-bool NeuralAmpModeler::_GetGlobalInternalPresetBankPath(std::filesystem::path& path) const
+bool NeuralAmpModeler::_GetGlobalDataPath(std::filesystem::path& path, const char* fileName) const
 {
 #if defined(NAM_HEADLESS_LINUX)
   const char* configHome = std::getenv("XDG_CONFIG_HOME");
@@ -1548,8 +1581,13 @@ bool NeuralAmpModeler::_GetGlobalInternalPresetBankPath(std::filesystem::path& p
 
   path = std::filesystem::u8path(appSupport.Get()) / "NAM On Steroids";
 #endif
-  path /= "InternalPresets.json";
+  path /= fileName;
   return true;
+}
+
+bool NeuralAmpModeler::_GetGlobalInternalPresetBankPath(std::filesystem::path& path) const
+{
+  return _GetGlobalDataPath(path, "InternalPresets.json");
 }
 
 void NeuralAmpModeler::_LoadGlobalInternalPresetBank()
@@ -1606,6 +1644,182 @@ void NeuralAmpModeler::_SaveGlobalInternalPresetBank() const
   }
   catch (...)
   {
+  }
+}
+
+static std::string _LibraryNowStamp()
+{
+  const std::time_t t = std::time(nullptr);
+  std::tm tm{};
+#if defined(_WIN32)
+  localtime_s(&tm, &t);
+#else
+  localtime_r(&t, &tm);
+#endif
+  char buf[32] = { 0 };
+  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &tm);
+  return buf;
+}
+
+static std::string _NormalizeLibraryPath(const std::string& p)
+{
+  if (p.empty())
+    return {};
+  std::filesystem::path fp(std::filesystem::u8path(p));
+  const std::u8string normalized = fp.lexically_normal().u8string();
+  return std::string(reinterpret_cast<const char*>(normalized.data()), normalized.size());
+}
+
+static std::string _LibraryFolderLabel(const std::string& path)
+{
+  const std::filesystem::path fp(std::filesystem::u8path(path));
+  const std::u8string name = fp.filename().u8string();
+  if (!name.empty())
+    return std::string(reinterpret_cast<const char*>(name.data()), name.size());
+  return path;
+}
+
+void NeuralAmpModeler::_LoadFolderLibrary()
+{
+  mLibraryFolders.clear();
+
+  try
+  {
+    std::filesystem::path path;
+    if (!_GetGlobalDataPath(path, "NAMLibrary.json") || !std::filesystem::exists(path))
+      return;
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+      return;
+
+    nlohmann::json config = nlohmann::json::parse(file, nullptr, false);
+    if (config.is_discarded() || !config.is_object())
+      return;
+
+    const nlohmann::json* folders = nullptr;
+    if (config.contains("Library") && config["Library"].is_object() && config["Library"].contains("folders"))
+      folders = &config["Library"]["folders"];
+    else if (config.contains("folders"))
+      folders = &config["folders"];
+
+    if (!folders || !folders->is_array())
+      return;
+
+    for (const auto& f : *folders)
+    {
+      if (!f.is_object() || !f.contains("path") || !f["path"].is_string())
+        continue;
+
+      LibraryFolder folder;
+      folder.path = _NormalizeLibraryPath(f["path"].get<std::string>());
+      if (folder.path.empty())
+        continue;
+
+      folder.label = f.contains("label") && f["label"].is_string() ? f["label"].get<std::string>() : _LibraryFolderLabel(folder.path);
+      folder.lastUsed = f.contains("lastUsed") && f["lastUsed"].is_string() ? f["lastUsed"].get<std::string>() : "";
+      folder.lastFile = f.contains("lastFile") && f["lastFile"].is_string() ? f["lastFile"].get<std::string>() : "";
+
+      const bool duplicate = std::any_of(mLibraryFolders.begin(), mLibraryFolders.end(),
+                                         [&folder](const LibraryFolder& existing) { return existing.path == folder.path; });
+      if (!duplicate)
+        mLibraryFolders.push_back(std::move(folder));
+    }
+  }
+  catch (...)
+  {
+  }
+}
+
+void NeuralAmpModeler::_SaveFolderLibrary() const
+{
+  try
+  {
+    std::filesystem::path path;
+    if (!_GetGlobalDataPath(path, "NAMLibrary.json"))
+      return;
+
+    std::filesystem::create_directories(path.parent_path());
+
+    nlohmann::json folders = nlohmann::json::array();
+    for (const auto& folder : mLibraryFolders)
+    {
+      nlohmann::json f = nlohmann::json::object();
+      f["path"] = folder.path;
+      f["label"] = folder.label;
+      f["lastUsed"] = folder.lastUsed;
+      f["lastFile"] = folder.lastFile;
+      folders.push_back(f);
+    }
+
+    nlohmann::json config = nlohmann::json::object();
+    config["Library"] = nlohmann::json::object();
+    config["Library"]["version"] = 1;
+    config["Library"]["folders"] = folders;
+
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file)
+      return;
+
+    file << config.dump(2);
+  }
+  catch (...)
+  {
+  }
+}
+
+void NeuralAmpModeler::_AddLibraryFolder(const std::string& path, const std::string& lastFileName)
+{
+  const std::string normalized = _NormalizeLibraryPath(path);
+  if (normalized.empty())
+    return;
+
+  for (auto& folder : mLibraryFolders)
+  {
+    if (folder.path == normalized)
+    {
+      folder.lastUsed = _LibraryNowStamp();
+      if (!lastFileName.empty())
+        folder.lastFile = lastFileName;
+      _SaveFolderLibrary();
+      return;
+    }
+  }
+
+  LibraryFolder folder;
+  folder.path = normalized;
+  folder.label = _LibraryFolderLabel(normalized);
+  folder.lastUsed = _LibraryNowStamp();
+  folder.lastFile = lastFileName;
+  mLibraryFolders.push_back(std::move(folder));
+  _SaveFolderLibrary();
+}
+
+void NeuralAmpModeler::_RemoveLibraryFolder(int index)
+{
+  if (index < 0 || index >= static_cast<int>(mLibraryFolders.size()))
+    return;
+
+  mLibraryFolders.erase(mLibraryFolders.begin() + index);
+  _SaveFolderLibrary();
+}
+
+void NeuralAmpModeler::_RecordLibraryUsage(const std::string& path, const std::string& fileName)
+{
+  const std::string normalized = _NormalizeLibraryPath(path);
+  if (normalized.empty())
+    return;
+
+  for (auto& folder : mLibraryFolders)
+  {
+    if (folder.path == normalized)
+    {
+      folder.lastUsed = _LibraryNowStamp();
+      if (!fileName.empty())
+        folder.lastFile = fileName;
+      _SaveFolderLibrary();
+      return;
+    }
   }
 }
 

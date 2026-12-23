@@ -1823,6 +1823,84 @@ void NeuralAmpModeler::_RecordLibraryUsage(const std::string& path, const std::s
   }
 }
 
+namespace
+{
+  // ASCII-only case folding, used to compare paths that name the same file. Every file system
+  // this plugin ships for folds case, so a difference in casing alone is not a different model.
+  // Folding byte-wise is enough here: over-matching is caught by the uniqueness check, and a
+  // missed match only means the caller falls back to asking the user.
+  std::string _ToLowerForCompare(std::string value)
+  {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+  }
+}
+
+// A state carried over from an older version of the plugin stores where its model lives, and that
+// location moves: models get reorganized into library folders, names get tidied up. When the
+// stored path no longer resolves, this looks the model up among the folders the user has added to
+// the library, so the preset can come back without the user having to do anything.
+//
+// Which name identifies the model depends on how it is stored. A standalone model ends in ".nam"
+// and its own file name is the key. A model in its own folder ends in "config.json" -- and every
+// model folder is called config.json, so searching by file name would match the first library
+// folder holding any model at all and silently load the wrong amp. There the key is the folder
+// that contains it.
+//
+// Only the direct children of each library folder are searched, which keeps the cost proportional
+// to the library rather than to the disk. A model nested deeper than that is not found here, and
+// the caller falls back to asking.
+bool NeuralAmpModeler::_FindFileInLibrary(const std::string& legacyPath, std::string& relocated) const
+{
+  if (legacyPath.empty())
+    return false;
+
+  const std::filesystem::path stored(legacyPath);
+  const std::string fileName = stored.filename().string();
+  if (fileName.empty())
+    return false;
+
+  const bool isStandalone = _ToLowerForCompare(stored.extension().string()) == ".nam";
+  const std::string modelKey = isStandalone ? fileName
+                                           : stored.parent_path().filename().string();
+  if (modelKey.empty())
+    return false;
+
+  std::string found;
+  int matches = 0;
+  for (const auto& folder : mLibraryFolders)
+  {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(folder.path, ec))
+      continue;
+
+    for (const auto& entry : std::filesystem::directory_iterator(
+           folder.path, std::filesystem::directory_options::skip_permission_denied, ec))
+    {
+      if (_ToLowerForCompare(entry.path().filename().string()) != _ToLowerForCompare(modelKey))
+        continue;
+
+      // A folder-based model has to actually hold a config.json to be a model.
+      if (!isStandalone && !std::filesystem::exists(entry.path() / "config.json", ec))
+        continue;
+
+      ++matches;
+      if (matches > 1)
+        break; // Two libraries hold this name, so no choice is safe.
+      found = entry.path().string();
+    }
+    if (matches > 1)
+      break;
+  }
+
+  if (matches != 1)
+    return false;
+
+  relocated = found;
+  return true;
+}
+
 void NeuralAmpModeler::_ApplyParamNormalizedFromMidi(int paramIdx, double normalizedValue)
 {
   if (paramIdx < 0 || paramIdx >= kNumParams || !IsMidiAssignableParam(paramIdx))

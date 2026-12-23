@@ -123,6 +123,30 @@ void NeuralAmpModeler::_UnserializeApplyConfig(nlohmann::json& config)
   _ApplyThemeColorToUI(true);
 #endif
 
+  // A model path carried over from an older version of the plugin can point somewhere that no
+  // longer exists. Before giving up on it, look for the same model among the folders the user has
+  // added to the library. The search touches the filesystem, so it runs outside the staging mutex
+  // that the audio thread also takes; only the write back needs the lock.
+  {
+    std::error_code ec;
+    std::string relocated;
+
+    if (modelPath.GetLength() && !std::filesystem::exists(modelPath.Get(), ec) &&
+        _FindFileInLibrary(modelPath.Get(), relocated))
+    {
+      std::lock_guard<std::mutex> lock(mDSPStagingMutex);
+      mNAMPath.Set(relocated.c_str());
+      modelPath = mNAMPath;
+    }
+    if (irPath.GetLength() && !std::filesystem::exists(irPath.Get(), ec) &&
+        _FindFileInLibrary(irPath.Get(), relocated))
+    {
+      std::lock_guard<std::mutex> lock(mDSPStagingMutex);
+      mIRPath.Set(relocated.c_str());
+      irPath = mIRPath;
+    }
+  }
+
   if (modelPath.GetLength())
   {
     _StageModel(modelPath);

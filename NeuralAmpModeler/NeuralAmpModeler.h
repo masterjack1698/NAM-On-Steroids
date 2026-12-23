@@ -1723,6 +1723,12 @@ private:
   void _RemoveLibraryFolder(int index);
   void _RecordLibraryUsage(const std::string& path, const std::string& fileName);
   const std::vector<LibraryFolder>& GetLibraryFolders() const { return mLibraryFolders; }
+  // Look for a file that a state carried over from an older version of the plugin pointed at but
+  // that is no longer where it used to be, among the folders the user has added to the library.
+  // Only succeeds on a single unambiguous match: two matches would mean the same model name lives
+  // in two libraries, and choosing between them would swap the preset for a different amp without
+  // the user ever being told.
+  bool _FindFileInLibrary(const std::string& legacyPath, std::string& relocated) const;
   std::vector<LibraryFolder> mLibraryFolders;
 
   void _ApplyParamNormalizedFromMidi(int paramIdx, double normalizedValue);

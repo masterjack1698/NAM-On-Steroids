@@ -1732,16 +1732,13 @@ public:
     if (!pItem)
       return;
 
-    // The transient "remove folder" menu: its item tags are library-folder indices.
+    // The transient "remove folder" menu. On macOS its own popup function normally handles
+    // the pick first (see ShowRemoveFolderMenu); this branch stays as the fallback for
+    // platforms with synchronous popup dispatch. RemoveFolderSelection() clears the menu
+    // when it handles a pick, so if both paths fire the second one is a no-op.
     if (pSelectedMenu == &mRemoveFolderMenu)
     {
-      const int folderIdx = pItem->GetTag();
-      mRemoveFolderMenu.Clear();
-      if (folderIdx >= 0 && mRemoveLibraryFolder)
-      {
-        mRemoveLibraryFolder(folderIdx);
-        PopulateLibrary();
-      }
+      RemoveFolderSelection(pSelectedMenu);
       return;
     }
 
@@ -1783,6 +1780,27 @@ public:
     });
   }
 
+  // Handle a pick from the transient "remove folder" menu. Both dispatch paths (the menu's
+  // own popup function and OnPopupMenuSelection) funnel here; clearing the menu on the first
+  // call disarms the second, so a folder is never removed twice.
+  void RemoveFolderSelection(IPopupMenu* pMenu)
+  {
+    if (pMenu != &mRemoveFolderMenu)
+      return;
+
+    IPopupMenu::Item* pItem = pMenu->GetChosenItem();
+    if (!pItem)
+      return;
+
+    const int folderIdx = pItem->GetTag();
+    mRemoveFolderMenu.Clear(); // deletes the items and resets the chosen index
+    if (folderIdx >= 0 && mRemoveLibraryFolder)
+    {
+      mRemoveLibraryFolder(folderIdx);
+      PopulateLibrary();
+    }
+  }
+
   // Open a transient popup listing the library folders so one can be removed.
   void ShowRemoveFolderMenu()
   {
@@ -1803,6 +1821,14 @@ public:
       // Tag = folder index; the menu is rebuilt each time it is shown.
       mRemoveFolderMenu.AddItem(new IPopupMenu::Item(folders[i].label.c_str(), IPopupMenu::Item::kNoFlags, i));
     }
+
+    // This menu opens from inside another popup's selection callback. On macOS popup
+    // dispatch is asynchronous (IGraphicsMac::CreatePlatformPopupMenu sets isAsync = true),
+    // so the outer callback completes and clears IGraphics' single mInPopupMenu slot before
+    // this menu's OnPopupMenuSelection ever runs -- the pick was silently dropped. Giving
+    // the menu its own function makes IGraphicsMac run the removal directly instead, and
+    // that path does not consult the slot.
+    mRemoveFolderMenu.SetFunction([this](IPopupMenu* pMenu) { RemoveFolderSelection(pMenu); });
 
     ui->CreatePopupMenu(*this, mRemoveFolderMenu, GetRECT());
   }

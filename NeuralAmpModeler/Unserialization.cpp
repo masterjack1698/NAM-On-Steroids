@@ -100,22 +100,18 @@ void NeuralAmpModeler::_UnserializeApplyConfig(nlohmann::json& config)
     std::lock_guard<std::mutex> lock(mDSPStagingMutex);
     ++mModelLoadRevision;
     ++mIRLoadRevision;
+    // A missing path key means "we could not read it", not "this preset has no model": a preset
+    // with no model serializes the path as an empty string, which is recorded normally and lands
+    // here as a present-but-empty value. So leave whatever is already loaded in place instead of
+    // clearing it -- an unreadable chunk must not be able to destroy the current model path.
     if (config.contains("NAMPath") && config["NAMPath"].is_string())
       mNAMPath.Set(config["NAMPath"].get<std::string>().c_str());
-    else
-      mNAMPath.Set("");
     if (config.contains("NAMRightPath") && config["NAMRightPath"].is_string())
       mNAMRightPath.Set(config["NAMRightPath"].get<std::string>().c_str());
-    else
-      mNAMRightPath.Set("");
     if (config.contains("IRPath") && config["IRPath"].is_string())
       mIRPath.Set(config["IRPath"].get<std::string>().c_str());
-    else
-      mIRPath.Set("");
     if (config.contains("IRRightPath") && config["IRRightPath"].is_string())
       mIRRightPath.Set(config["IRRightPath"].get<std::string>().c_str());
-    else
-      mIRRightPath.Set("");
     modelPath = mNAMPath;
     irPath = mIRPath;
   }
@@ -146,11 +142,24 @@ int _UnserializePathsAndExpectedKeys(const iplug::IByteChunk& chunk, int startPo
                                      std::vector<std::string>& paramNames)
 {
   int pos = startPos;
-  WDL_String path;
-  pos = chunk.GetStr(path, pos);
-  config["NAMPath"] = std::string(path.Get());
-  pos = chunk.GetStr(path, pos);
-  config["IRPath"] = std::string(path.Get());
+
+  // IByteGetter::GetStr() only writes into `str` when the whole string fits in the buffer, but
+  // it returns a positive end position even when it wrote nothing: a length field that claims
+  // more than the chunk holds leaves the string untouched and still returns strStartPos + len.
+  // A positive position past the end of the chunk therefore means "could not read", not "this
+  // preset has no model". Keeping the key out lets the caller tell the two apart, so an
+  // unreadable chunk cannot wipe the path with an empty string.
+  auto readPath = [&](const char* key) {
+    WDL_String path;
+    const int nextPos = chunk.GetStr(path, pos);
+    if (nextPos < 0 || nextPos > chunk.Size())
+      return;
+    config[key] = std::string(path.Get());
+    pos = nextPos;
+  };
+
+  readPath("NAMPath");
+  readPath("IRPath");
 
   for (auto it = paramNames.begin(); it != paramNames.end(); ++it)
   {
@@ -1023,10 +1032,30 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
   WDL_String wVersion;
   pos = chunk.GetStr(wVersion, pos);
   std::string versionStr(wVersion.Get());
-  _Version version(versionStr);
+  // _Version() throws on anything that is not exactly three numeric dot-separated segments, and
+  // nothing up this call chain catches it -- an unreadable or malformed version string would
+  // take the whole state down and lose the model path with it. When the version cannot be
+  // trusted, fall back to the newest parser instead of guessing: every parser reads the model
+  // and IR paths before their params, so the paths still come back and only the params can be
+  // guessed wrong.
+  bool versionTrusted = false;
+  _Version version(2, 3, 1);
+  try
+  {
+    version = _Version(versionStr);
+    versionTrusted = true;
+  }
+  catch (const std::exception&)
+  {
+    versionTrusted = false;
+  }
   // Act accordingly
   nlohmann::json config;
-  if (version >= _Version(2, 3, 1))
+  if (!versionTrusted)
+  {
+    pos = _GetConfigFrom_2_3_1(chunk, pos, config);
+  }
+  else if (version >= _Version(2, 3, 1))
   {
     pos = _GetConfigFrom_2_3_1(chunk, pos, config);
   }

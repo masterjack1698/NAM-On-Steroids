@@ -4045,21 +4045,24 @@ std::string NeuralAmpModeler::_StageModel(const WDL_String& requestedPath)
     bool linkNAM = GetParam(kNAMLink)->Bool();
     bool linkIR = GetParam(kIRLink)->Bool();
 
-    if (isStereo)
+    // Even if stereo mode is OFF, if NAM Link is ON we still load the model into
+    // the right side (mNAMRightPath = modelPath, stagedModelRight created) so that
+    // if the user switches to stereo later, the right side is already loaded and ready
+    // without requiring an unlink/re-link step.
+    if (linkNAM || !CStringHasContents(rightPath.Get()))
     {
-      if (linkNAM || !CStringHasContents(rightPath.Get()))
-      {
-        stagedModelRight = _CreateModel(modelPath);
-        rightPath = modelPath;
-      }
-      else
-      {
-        stagedModelRight = _CreateModel(rightPath);
-      }
+      stagedModelRight = _CreateModel(modelPath);
+      rightPath = modelPath;
     }
     else
     {
-      rightPath = modelPath;
+      stagedModelRight = _CreateModel(rightPath);
+    }
+
+    if (!isStereo)
+    {
+      // If stereo is not active, rightPath keeps the loaded model for future stereo use,
+      // but processing runs in double-mono/mono mode.
     }
 
     std::string gearType = "";
@@ -4535,7 +4538,9 @@ void NeuralAmpModeler::_ProcessInput(iplug::sample** inputs, const size_t nFrame
 
   if (nChansOut == kNumChannelsStereo)
   {
-    if (linkNAM || nChansIn <= 1)
+    // If stereo mode is active, feed independent inputs to L and R channels (True Stereo).
+    // If mono mode is active (or mono input to stereo), duplicate input 0 to both channels (Double-Mono).
+    if (!_IsStereoRequested() || nChansIn <= 1)
     {
       for (size_t s = 0; s < nFrames; s++)
       {

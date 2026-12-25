@@ -262,7 +262,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     ->InitEnum("Filter Phase", 0, {"Minimum Phase", "Linear Phase (short)", "Linear Phase (long)"});
   GetParam(kOfflineOversamplingFactor)->InitEnum("Offline Oversampling", 0, {"OFF", "2x", "4x", "8x", "16x", "32x"});
   GetParam(kOfflineAntiAliasFilterPhase)
-    ->InitEnum("Offline Filter Phase", 2, {"Minimum Phase", "Linear Phase (short)", "Linear Phase (long)"});
+    ->InitEnum("Offline Filter Phase", 0, {"Minimum Phase", "Linear Phase (short)", "Linear Phase (long)"});
   GetParam(kPhaseMulticoreEnabled)->InitBool("OS Multi-Core", true);
   GetParam(kPhaseMulticoreThreadCount)
     ->InitEnum("OS Threads", 0, {"Auto", "2", "4", "8", "12", "16", "20", "24", "32"});

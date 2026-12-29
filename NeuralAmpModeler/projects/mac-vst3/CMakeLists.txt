@@ -83,6 +83,7 @@ file(GLOB NAM_CORE_SOURCES
   "${NAM_CORE_ROOT}/NAM/*/*.cpp")
 set(PLUGIN_SOURCES
   "${PLUGIN_ROOT}/NeuralAmpModeler.cpp"
+  "${PLUGIN_ROOT}/Tone3000Client.cpp"
   "${PLUGIN_ROOT}/ToneStack.cpp"
   "${IPLUG2_ROOT}/IPlug/IPlugAPIBase.cpp"
   "${IPLUG2_ROOT}/IPlug/IPlugParameter.cpp"

@@ -186,6 +186,7 @@ enum ECtrlTags
   kCtrlTagCutFiltersBox,
   kCtrlTagInternalPresetSlot,
   kCtrlTagUpdateIndicator,
+  kCtrlTagTone3000Box,
   kNumCtrlTags
 };
 

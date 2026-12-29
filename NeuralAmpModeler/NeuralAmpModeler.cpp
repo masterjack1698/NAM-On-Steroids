@@ -35,6 +35,7 @@
 #if PLUG_HAS_UI
   #include "Colors.h"
   #include "NeuralAmpModelerControls.h"
+  #include "Tone3000BrowserPageControl.h"
 #endif
 
 using namespace iplug;
@@ -659,6 +660,15 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
       },
       tunerSVG));
 
+    // Tone3000 Cloud Browser Button next to tuner button
+    const auto tone3000ButtonArea = tunerButtonArea.GetTranslated(-34.0f, 0.0f);
+    pGraphics->AttachControl(new NAMCircleButtonControl(
+      tone3000ButtonArea,
+      [pGraphics](IControl* pCaller) {
+        pGraphics->GetControlWithTag(kCtrlTagTone3000Box)->As<Tone3000BrowserPageControl>()->HideAnimated(false);
+      },
+      globeSVG));
+
     pGraphics->AttachControl(new NAMCircleButtonControl(
       settingsButtonArea,
       [pGraphics](IControl* pCaller) {
@@ -697,6 +707,18 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
     pGraphics
       ->AttachControl(new NAMToneStackPageControl(b, backgroundBitmap, crossSVG, style, radioButtonStyle),
                       kCtrlTagToneStackBox)
+      ->Hide(true);
+
+    pGraphics
+      ->AttachControl(new Tone3000BrowserPageControl(b, crossSVG,
+                                                   [this](const std::string& downloadedFilePath) {
+                                                     // _StageModel expects a filesystem path, not a
+                                                     // bare filename — passing just the name made
+                                                     // every download fail to load ("(FAILED)" in
+                                                     // the model picker).
+                                                     _StageModel(WDL_String(downloadedFilePath.c_str()));
+                                                   }),
+                      kCtrlTagTone3000Box)
       ->Hide(true);
 
     pGraphics->ForAllControlsFunc([](IControl* pControl) {

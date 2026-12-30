@@ -69,6 +69,7 @@
 
 #define ROBOTO_FN "Roboto-Regular.ttf"
 #define MICHROMA_FN "Michroma-Regular.ttf"
+#define DROIDSANS_BOLD_FN "DroidSans-Bold.ttf"
 
 #define GEAR_FN "Gear.svg"
 #define TUNER_FN "TuningFork.svg"

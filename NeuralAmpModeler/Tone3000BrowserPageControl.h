@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 /**
@@ -244,8 +245,9 @@ public:
     drawFolderSelector(g, folderArea());
 
     const auto list = listArea();
-    const IText rowTitle(14.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
-    const IText rowSubtitle(11.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
+    // DroidSans-Bold for the result name: the same Roboto/Droid family reads bolder than
+    // Roboto-Regular without mixing two typefaces in one row.
+    const IText rowTitle(14.0f, COLOR_WHITE, "DroidSans-Bold", EAlign::Near, EVAlign::Middle);
 
     // Draw the tone rows in the scroll window. An expanded post shows its models as a
     // collapsing tray of smaller rows directly below its row.
@@ -262,21 +264,27 @@ public:
         g.DrawRect(accent().WithOpacity(0.85f), row, nullptr, 2.0f);
       g.DrawText(rowTitle, tone.title.c_str(), row.GetPadded(-8.0f).GetFromTop(14.0f));
 
-      WDL_String subtitle;
+      // Subtitle drawn as runs so the model count can be bold while the rest stays
+      // regular. Each run is measured and laid out left-to-right on one baseline.
+      const std::string gear = tone.gear.empty() ? "Unknown gear" : tone.gear;
+      std::vector<std::pair<std::string, bool>> runs;
       if (isExpanded)
-        subtitle.SetFormatted(256, "%s | %d models | click to collapse",
-                              tone.gear.empty() ? "Unknown gear" : tone.gear.c_str(),
-                              static_cast<int>(mCachedModels.size()));
+      {
+        runs.emplace_back(gear + " | ", false);
+        runs.emplace_back(std::to_string(static_cast<int>(mCachedModels.size())) + " models", true);
+        runs.emplace_back(" | click to collapse", false);
+      }
       else
       {
-        const std::string modelsHint = tone.modelsCount > 0
-                                         ? " | " + std::to_string(tone.modelsCount) + " models"
-                                         : std::string();
-        subtitle.SetFormatted(256, "%s | %d downloads%s | click to expand",
-                              tone.gear.empty() ? "Unknown gear" : tone.gear.c_str(),
-                              tone.downloads, modelsHint.c_str());
+        runs.emplace_back(gear + " | " + std::to_string(tone.downloads) + " downloads", false);
+        if (tone.modelsCount > 0)
+        {
+          runs.emplace_back(" | ", false);
+          runs.emplace_back(std::to_string(tone.modelsCount) + " models", true);
+        }
+        runs.emplace_back(" | click to expand", false);
       }
-      g.DrawText(rowSubtitle, subtitle.Get(), row.GetPadded(-8.0f).GetFromBottom(12.0f));
+      drawRuns(g, runs, row.GetPadded(-8.0f).GetFromBottom(12.0f));
     }
 
     // The tray: as many model rows as fit under the expanded post. Styled with the
@@ -617,6 +625,26 @@ private:
     const IText hint(10.0f, COLOR_WHITE.WithOpacity(0.5f), "Roboto-Regular", EAlign::Far, EVAlign::Middle);
     g.DrawText(labelText, ("Download folder: " + downloadFolderLabel()).c_str(), inner);
     g.DrawText(hint, "click to change", inner);
+  }
+
+  /** Draw a line of text as a sequence of runs, each either regular (Roboto) or bold
+   *  (DroidSans-Bold), laid out left-to-right on one baseline. Each run's width is
+   *  measured so the next run starts right where the previous ends — this lets a single
+   *  line mix weights (e.g. a bold model count inside a regular subtitle). */
+  void drawRuns(IGraphics& g, const std::vector<std::pair<std::string, bool>>& runs, const IRECT& area)
+  {
+    const IText regular(11.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
+    const IText bold(11.0f, COLOR_WHITE, "DroidSans-Bold", EAlign::Near, EVAlign::Middle);
+
+    float x = area.L;
+    for (const auto& run : runs)
+    {
+      const IText& font = run.second ? bold : regular;
+      IRECT bounds;
+      const float w = g.MeasureText(font, run.first.c_str(), bounds);
+      g.DrawText(font, run.first.c_str(), IRECT(x, area.T, x + w, area.B));
+      x += w;
+    }
   }
 
   /** Thin position indicator on the right edge of the list, drawn only when the

@@ -1487,7 +1487,7 @@ public:
         ui->ReleaseMouseCapture();
         ui->OpenURL(fullURL.Get());
       },
-      globeSVG, true)
+      globeSVG, false)
   {
     SetTooltip(label);
   }

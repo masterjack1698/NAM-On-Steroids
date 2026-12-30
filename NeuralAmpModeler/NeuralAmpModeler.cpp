@@ -717,7 +717,19 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
                                                      // every download fail to load ("(FAILED)" in
                                                      // the model picker).
                                                      _StageModel(WDL_String(downloadedFilePath.c_str()));
-                                                   }),
+                                                   },
+                                                   // Folder library + chosen download folder, so the
+                                                   // browser page can offer the same folders the picker
+                                                   // lists and remember the choice across reopenings.
+                                                   [this]() -> std::vector<NAMLibraryFolderEntry> {
+                                                     std::vector<NAMLibraryFolderEntry> entries;
+                                                     entries.reserve(mLibraryFolders.size());
+                                                     for (const auto& f : mLibraryFolders)
+                                                       entries.push_back(NAMLibraryFolderEntry{f.path, f.label});
+                                                     return entries;
+                                                   },
+                                                   [this]() -> std::string { return _GetDownloadFolder(); },
+                                                   [this](const std::string& path) { _SetDownloadFolder(path); }),
                       kCtrlTagTone3000Box)
       ->Hide(true);
 
@@ -1725,6 +1737,11 @@ void NeuralAmpModeler::_LoadFolderLibrary()
     else if (config.contains("folders"))
       folders = &config["folders"];
 
+    // The Tone3000 browser's chosen download folder, saved alongside the folders list.
+    // Read it before the folders check so a missing/empty list does not drop the choice.
+    if (config["Library"].contains("downloadFolder") && config["Library"]["downloadFolder"].is_string())
+      mDownloadFolderPath = _NormalizeLibraryPath(config["Library"]["downloadFolder"].get<std::string>());
+
     if (!folders || !folders->is_array())
       return;
 
@@ -1778,6 +1795,10 @@ void NeuralAmpModeler::_SaveFolderLibrary() const
     config["Library"] = nlohmann::json::object();
     config["Library"]["version"] = 1;
     config["Library"]["folders"] = folders;
+    // The Tone3000 browser's chosen download folder lives in the same JSON. Empty means the
+    // plug-in's default ~/Documents/Tone3000/Models.
+    if (!mDownloadFolderPath.empty())
+      config["Library"]["downloadFolder"] = mDownloadFolderPath;
 
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file)
@@ -1823,6 +1844,19 @@ void NeuralAmpModeler::_RemoveLibraryFolder(int index)
     return;
 
   mLibraryFolders.erase(mLibraryFolders.begin() + index);
+  _SaveFolderLibrary();
+}
+
+void NeuralAmpModeler::_SetDownloadFolder(const std::string& path)
+{
+  const std::string normalized = _NormalizeLibraryPath(path);
+  if (normalized.empty())
+  {
+    mDownloadFolderPath.clear();
+    _SaveFolderLibrary();
+    return;
+  }
+  mDownloadFolderPath = normalized;
   _SaveFolderLibrary();
 }
 

@@ -1732,6 +1732,13 @@ private:
   bool _FindFileInLibrary(const std::string& legacyPath, std::string& relocated) const;
   std::vector<LibraryFolder> mLibraryFolders;
 
+  // Download folder chosen in the Tone3000 browser page, persisted in the same global JSON
+  // as the folder library. Empty means "use the plug-in's default ~/Documents/Tone3000/Models".
+  // Shared across every instance, so the choice survives page reopenings and plugin restarts.
+  std::string mDownloadFolderPath;
+  std::string _GetDownloadFolder() const { return mDownloadFolderPath; }
+  void _SetDownloadFolder(const std::string& path); // empty = back to default; saved to JSON
+
   void _ApplyParamNormalizedFromMidi(int paramIdx, double normalizedValue);
   bool _MidiMessageMatchesSelectedChannel(const iplug::IMidiMsg& msg) const;
   void _MarkInternalPresetUIDirty();

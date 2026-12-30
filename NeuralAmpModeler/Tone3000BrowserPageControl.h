@@ -36,13 +36,20 @@ class Tone3000BrowserPageControl : public IContainerBaseWithNamedChildren
 {
 public:
   Tone3000BrowserPageControl(const IRECT& bounds, ISVG closeSVG,
-                             std::function<void(const std::string& filePath)> onModelDownloaded)
+                             std::function<void(const std::string& filePath)> onModelDownloaded,
+                             std::function<std::vector<NAMLibraryFolderEntry>()> getFolders,
+                             std::function<std::string()> getDownloadFolder,
+                             std::function<void(const std::string&)> setDownloadFolder)
     : IContainerBaseWithNamedChildren(bounds)
     , mCloseSVG(std::move(closeSVG))
     , mOnModelDownloaded(std::move(onModelDownloaded))
+    , mGetFolders(std::move(getFolders))
+    , mGetDownloadFolder(std::move(getDownloadFolder))
+    , mSetDownloadFolder(std::move(setDownloadFolder))
   {
     mIgnoreMouse = false;
     loadSavedApiKey();
+    refreshDownloadFolder();
   }
 
   bool OnKeyDown(float x, float y, const IKeyPress& key) override
@@ -98,6 +105,9 @@ public:
       // Reopening the panel starts the query fresh; fetchPage(false) resets the
       // buffer and its scroll window, and pollResults() drops any expanded post.
       fetchPage(mSearchQuery, 1, false);
+      // Pull the plug-in's persisted download-folder choice so the selector and the
+      // download worker show the folder the user last picked.
+      refreshDownloadFolder();
     }
     else
     {
@@ -231,6 +241,7 @@ public:
     const std::string keyLabel = mApiKey.empty() ? "add your API key" : maskSecret(mApiKey);
     drawInputBar(g, apiKeyArea(), keyLabel);
     drawInputBar(g, searchArea(), mSearchQuery);
+    drawFolderSelector(g, folderArea());
 
     const auto list = listArea();
     const IText rowTitle(14.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
@@ -344,6 +355,15 @@ public:
       return;
     }
 
+    // Download-folder selector: open the folder menu. The pick is handled in
+    // OnPopupMenuSelection, which also persists the choice through the plug-in.
+    if (folderArea().Contains(x, y))
+    {
+      refreshDownloadFolder();
+      showFolderMenu();
+      return;
+    }
+
     // Expanded post: its model tray is clicked to download a specific model.
     if (mExpanded >= 0 && mExpanded < static_cast<int>(mTones.size()))
     {
@@ -378,6 +398,9 @@ private:
   // is tracked here instead (set on the UI thread in OnMouseDown) and read back in
   // OnTextEntryCompletion.
   enum : int { kTextEntryNone = 0, kApiKeyEntry = 1, kSearchEntry = 2 };
+  // Popup-menu tags for the download-folder selector. Library-folder options use
+  // kFolderLibTag + index; the default and "new folder" actions use their own tags.
+  enum : int { kFolderDefaultTag = -100, kFolderNewTag = -200, kFolderLibTag = 0 };
   static constexpr float kRowHeight = 42.0f;
   static constexpr float kRowStep = 48.0f;
   static constexpr float kModelHeight = 34.0f;
@@ -433,7 +456,17 @@ private:
     const auto bar = topBarArea();
     return bar.GetFromRight(bar.W() * 0.50f);
   }
-  IRECT listArea() const { return contentArea().GetReducedFromTop(95.0f).GetReducedFromBottom(34.0f); }
+  /** The download-folder selector bar: a strip under the API/search bars showing the
+   *  chosen folder and a dropdown arrow. Clicking it opens the folder menu. */
+  IRECT folderArea() const
+  {
+    // Sits just below the API/search bars (which occupy 45..81 of the content area),
+    // with a small gap, and is ~28px tall.
+    const auto bar = topBarArea();
+    return IRECT(bar.L, bar.B + 6.0f, bar.R, bar.B + 6.0f + 28.0f);
+  }
+  // The list starts below the folder selector, so it shrinks by the selector's height.
+  IRECT listArea() const { return contentArea().GetReducedFromTop(127.0f).GetReducedFromBottom(34.0f); }
   IRECT statusArea() const { return contentArea().GetFromBottom(26.0f); }
 
   /** Screen rect of tone row @p index inside the scroll window. */
@@ -569,6 +602,21 @@ private:
     const IText hintText(10.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Far, EVAlign::Middle);
     g.DrawText(valueText, ellipsized(value, 18).c_str(), inner.GetFromLeft(inner.W() * 0.55f));
     g.DrawText(hintText, "(click to edit)", inner);
+  }
+
+  /** The download-folder selector bar: the chosen folder's name on the left and a
+   *  dropdown arrow on the right, so it reads as a menu trigger. Clicking it opens the
+   *  folder menu (handled in OnMouseDown). Styled like the input bars so it sits on the
+   *  same panel. */
+  void drawFolderSelector(IGraphics& g, const IRECT& area)
+  {
+    g.FillRect(IColor(255, 35, 35, 42), area);
+    g.DrawRect(PluginColors::NAM_THEMECOLOR, area, nullptr, 2.0f);
+    const auto inner = area.GetPadded(-8.0f);
+    const IText labelText(12.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
+    const IText hint(10.0f, COLOR_WHITE.WithOpacity(0.5f), "Roboto-Regular", EAlign::Far, EVAlign::Middle);
+    g.DrawText(labelText, ("Download folder: " + downloadFolderLabel()).c_str(), inner);
+    g.DrawText(hint, "click to change", inner);
   }
 
   /** Thin position indicator on the right edge of the list, drawn only when the
@@ -825,7 +873,9 @@ private:
     }).detach();
   }
 
-  /** Download one specific model of the expanded post. */
+  /** Download one specific model of the expanded post. The destination folder is the
+   *  user's chosen download folder (or the plug-in's default), read on the UI thread
+   *  before the worker launches so the worker never touches the control. */
   void startModelDownload(const tone3000::ModelItem& model)
   {
     auto state = mState;
@@ -838,12 +888,14 @@ private:
     }
 
     tone3000::Tone3000Client client = mClient;
-    std::thread([state, client, model]() mutable {
+    // Capture the destination directory now (UI thread); the worker only gets a string.
+    const std::string destinationDir = downloadDirectory();
+    std::thread([state, client, model, destinationDir]() mutable {
       std::string error;
       std::string fileName = tone3000::Tone3000Client::sanitizeFileName(model.name);
       if (fileName.size() < 4 || fileName.compare(fileName.size() - 4, 4, ".nam") != 0)
         fileName += ".nam";
-      const std::string destination = modelDirectory() + "/" + fileName;
+      const std::string destination = destinationDir + "/" + fileName;
 
       const bool ok = client.downloadModel(model.url, destination, error);
       std::lock_guard<std::mutex> lock(state->mutex);
@@ -936,6 +988,121 @@ private:
       SetDirty(true); // one-shot redraw; a stale flag would spin the UI at 60 fps
   }
 
+  // --- download-folder selection ---
+
+  /** Pull the plug-in's persisted choice into the page's cache. Called on construction and
+   *  whenever the page opens, so the tray and the download worker always see the current
+   *  folder the user picked. */
+  void refreshDownloadFolder()
+  {
+    if (mGetDownloadFolder)
+      mDownloadFolder = mGetDownloadFolder();
+  }
+
+  /** Label shown on the folder selector: the chosen folder's name, or the default path when
+   *  no choice has been made. Shortened so the bar reads on one line. */
+  std::string downloadFolderLabel() const
+  {
+    if (mDownloadFolder.empty())
+      return "Default: ~/Documents/Tone3000/Models";
+    // Show the folder's own name (last path component), not the whole path.
+    const auto slash = mDownloadFolder.find_last_of('/');
+    return slash == std::string::npos ? mDownloadFolder : mDownloadFolder.substr(slash + 1);
+  }
+
+  /** The directory a model download lands in: the chosen folder if one is set, otherwise
+   *  the plug-in's default ~/Documents/Tone3000/Models. */
+  std::string downloadDirectory() const
+  {
+    return mDownloadFolder.empty() ? modelDirectory() : mDownloadFolder;
+  }
+
+  /** Build and open the folder selector's popup menu: the default, every library folder,
+   *  and "Choose a new folder…". The chosen folder is marked so the current pick reads
+   *  back as such. */
+  void showFolderMenu()
+  {
+    mFolderMenu.Clear();
+
+    const auto folders = mGetFolders ? mGetFolders() : std::vector<NAMLibraryFolderEntry>{};
+
+    // Default option: tag -100, checked when no folder has been chosen.
+    mFolderMenu.AddItem(new IPopupMenu::Item(
+        "Default (~/Documents/Tone3000/Models)",
+        mDownloadFolder.empty() ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags,
+        kFolderDefaultTag));
+
+    // One option per library folder. The chosen one is checked.
+    for (int i = 0; i < static_cast<int>(folders.size()); ++i)
+    {
+      const auto& f = folders[static_cast<size_t>(i)];
+      const bool isChosen = f.path == mDownloadFolder;
+      mFolderMenu.AddItem(new IPopupMenu::Item(
+          f.label.c_str(),
+          isChosen ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags,
+          kFolderLibTag + i));
+    }
+
+    mFolderMenu.AddItem(new IPopupMenu::Item("Choose a new folder...", IPopupMenu::Item::kNoFlags, kFolderNewTag));
+
+    GetUI()->CreatePopupMenu(*this, mFolderMenu, folderArea(), kNoValIdx);
+  }
+
+  /** Handle a pick from the folder menu. */
+  void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override
+  {
+    if (pSelectedMenu != &mFolderMenu)
+    {
+      IContainerBase::OnPopupMenuSelection(pSelectedMenu, valIdx);
+      return;
+    }
+
+    IPopupMenu::Item* pItem = pSelectedMenu->GetChosenItem();
+    if (pItem == nullptr)
+      return;
+
+    const int tag = pItem->GetTag();
+    if (tag == kFolderDefaultTag)
+    {
+      // Back to the plug-in's default folder.
+      if (mSetDownloadFolder)
+        mSetDownloadFolder("");
+      refreshDownloadFolder();
+      SetDirty(true);
+      return;
+    }
+
+    if (tag == kFolderNewTag)
+    {
+      // Prompt for a directory, add it to the library, and make it the download folder.
+      WDL_String startDir;
+      auto setFn = mSetDownloadFolder;
+      auto getFolders = mGetFolders;
+      GetUI()->PromptForDirectory(startDir, [this, setFn, getFolders](const WDL_String& fileName, const WDL_String& path) {
+        if (path.GetLength())
+        {
+          const std::string p = path.Get();
+          if (setFn)
+            setFn(p);
+          refreshDownloadFolder();
+          SetDirty(true);
+        }
+      });
+      return;
+    }
+
+    // A library folder: tags kFolderLibTag + index.
+    const int idx = tag - kFolderLibTag;
+    const auto folders = mGetFolders ? mGetFolders() : std::vector<NAMLibraryFolderEntry>{};
+    if (idx >= 0 && idx < static_cast<int>(folders.size()))
+    {
+      if (mSetDownloadFolder)
+        mSetDownloadFolder(folders[static_cast<size_t>(idx)].path);
+      refreshDownloadFolder();
+      SetDirty(true);
+    }
+  }
+
   // --- API key persistence (~/.tone3000_pub_key) ---
 
   static std::string homeDirectory()
@@ -1020,4 +1187,13 @@ private:
   int mTextEntryTarget = kTextEntryNone; // which bar owns the open text entry (UI thread only)
   int mAppliedResultVersion = 0; // last resultVersion seen by pollResults (UI thread only)
   std::shared_ptr<JobState> mState = std::make_shared<JobState>();
+
+  // --- download-folder selection ---
+  // The plug-in owns the persistent choice (global JSON, shared across instances). The page
+  // caches it here so the download worker can read it on the UI thread before launching.
+  std::function<std::vector<NAMLibraryFolderEntry>()> mGetFolders;
+  std::function<std::string()> mGetDownloadFolder;
+  std::function<void(const std::string&)> mSetDownloadFolder;
+  std::string mDownloadFolder; // cached copy of the plug-in's choice ("" = default)
+  IPopupMenu mFolderMenu {"Download folder"};
 };

@@ -134,6 +134,7 @@ namespace tone3000
       tone.id = item.value("id", 0);
       tone.title = item.value("title", item.value("name", "Untitled"));
       tone.downloads = item.value("downloads_count", item.value("downloads", 0));
+      tone.modelsCount = item.value("models_count", 0); // models nested in the tone's post
 
       // "makes" carries the real gear (e.g. "Marshall JTM-100"); "gear" is only a category.
       if (item.contains("makes") && item["makes"].is_array())
@@ -161,24 +162,29 @@ namespace tone3000
     return result;
   }
 
-  std::vector<ModelItem> Tone3000Client::modelsForTone(int toneId, std::string& error)
+  ToneModelResult Tone3000Client::modelsForTone(int toneId, int page, std::string& error)
   {
-    std::vector<ModelItem> models;
-    auto response = getJson("/api/v1/models?tone_id=" + std::to_string(toneId), error);
+    ToneModelResult result;
+    auto response = getJson("/api/v1/models?tone_id=" + std::to_string(toneId) + "&page=" + std::to_string(page), error);
     if (response.is_null())
-      return models;
+      return result;
 
+    // Same envelope as the search endpoint: a paged object with "data", or a bare list.
     const nlohmann::json* items = nullptr;
     if (response.is_array())
       items = &response;
     else if (response.contains("data") && response["data"].is_array())
+    {
+      if (response.contains("total") && response["total"].is_number_integer())
+        result.totalCount = response["total"].get<int>();
       items = &response["data"];
+    }
     else if (response.contains("models") && response["models"].is_array())
       items = &response["models"];
-    if (items == nullptr)
+    else
     {
       error = "Unexpected response shape from Tone3000";
-      return models;
+      return result;
     }
 
     for (const auto& item : *items)
@@ -190,9 +196,9 @@ namespace tone3000
       model.name = item.value("name", item.value("filename", item.value("title", "model")));
       model.url = item.value("model_url", item.value("url", item.value("download_url", "")));
       if (!model.url.empty())
-        models.push_back(std::move(model));
+        result.models.push_back(std::move(model));
     }
-    return models;
+    return result;
   }
 
   bool Tone3000Client::downloadModel(const std::string& url, const std::string& destinationPath, std::string& error)

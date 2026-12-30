@@ -72,7 +72,16 @@ public:
     if (d == 0.0f)
       return;
     // iPlug2 delivers a positive delta for scrolling up, matching the wheel's
-    // natural direction (up = earlier results).
+    // natural direction (up = earlier results). The two lists are independent
+    // viewports: a wheel over the open post's tray scrolls that tray alone, and only
+    // hands the event to the whole list when the tray has nothing left to scroll
+    // (all its models fit, or no post is open). Scrolling the tray to its end pulls
+    // the post's next page of models.
+    if (trayContains(y) && maxModelScrollRow() > 0)
+    {
+      scrollToModel(mModelScroll + (d > 0.0f ? -1 : 1));
+      return;
+    }
     scrollTo(mScrollRow + (d > 0.0f ? -1 : 1));
   }
 
@@ -83,6 +92,8 @@ public:
     {
       mHide = false;
       ForAllChildrenFunc([](int childIdx, IControl* pChild) { pChild->Hide(false); });
+      // Reopening the panel starts the query fresh; fetchPage(false) resets the
+      // buffer and its scroll window, and pollResults() drops any expanded post.
       fetchPage(mSearchQuery, 1, false);
     }
     else
@@ -113,7 +124,8 @@ public:
   {
     pollResults();
     return IControl::IsDirty()
-        || mState->searchInFlight.load() > 0
+        || mState->tonesInFlight.load() > 0
+        || mState->modelsInFlight.load() > 0
         || mState->resultVersion.load() > mAppliedResultVersion;
   }
 
@@ -123,6 +135,7 @@ public:
     // abandoned edit cannot leave a stale target behind.
     const int target = mTextEntryTarget;
     mTextEntryTarget = kTextEntryNone;
+
     if (str == nullptr)
       return;
 
@@ -139,7 +152,7 @@ public:
       saveApiKey(value);
       // Only re-search when the key actually changed: committing an unchanged key
       // must not relaunch the current query, which would look like the click alone
-      // had triggered a search.
+      // had triggered a search. fetchPage(false) resets the list and any post.
       if (keyChanged)
         fetchPage(mSearchQuery, 1, false);
     }
@@ -182,23 +195,76 @@ public:
     const IText rowTitle(14.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
     const IText rowSubtitle(11.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
 
-    // Draw the slice of the loaded buffer that the scroll window covers, addressed
-    // by screen position (rowArea) so the rows stay put while the offset moves.
+    // Draw the tone rows in the scroll window. An expanded post shows its models as a
+    // collapsing tray of smaller rows directly below its row.
     const int rows = visibleRowCount();
-    int shown = 0;
-    for (size_t i = static_cast<size_t>(mScrollRow); i < mTones.size() && shown < rows; ++i)
+    for (int i = mScrollRow; i < mScrollRow + rows && i < static_cast<int>(mTones.size()); ++i)
     {
-      const auto& tone = mTones[i];
-      const auto row = rowArea(shown);
-      g.FillRect(IColor(255, 35, 35, 42), row);
-      g.DrawRect(PluginColors::NAM_THEMECOLOR, row, nullptr, 2.0f);
+      const auto& tone = mTones[static_cast<size_t>(i)];
+      const auto row = rowArea(i);
+      const bool isExpanded = i == mExpanded;
+      // ARGB again: these are opaque dark fills, so the theme accent marks the open
+      // post instead of tinting its background.
+      g.FillRect(IColor(255, 35, 35, isExpanded ? 55 : 42), row);
+      if (isExpanded)
+        g.DrawRect(accent().WithOpacity(0.85f), row, nullptr, 2.0f);
       g.DrawText(rowTitle, tone.title.c_str(), row.GetPadded(-8.0f).GetFromTop(14.0f));
 
       WDL_String subtitle;
-      subtitle.SetFormatted(256, "%s | %d downloads | click to download",
-                            tone.gear.empty() ? "Unknown gear" : tone.gear.c_str(), tone.downloads);
+      if (isExpanded)
+        subtitle.SetFormatted(256, "%s | %d models | click to collapse",
+                              tone.gear.empty() ? "Unknown gear" : tone.gear.c_str(),
+                              static_cast<int>(mCachedModels.size()));
+      else
+      {
+        const std::string modelsHint = tone.modelsCount > 0
+                                         ? " | " + std::to_string(tone.modelsCount) + " models"
+                                         : std::string();
+        subtitle.SetFormatted(256, "%s | %d downloads%s | click to expand",
+                              tone.gear.empty() ? "Unknown gear" : tone.gear.c_str(),
+                              tone.downloads, modelsHint.c_str());
+      }
       g.DrawText(rowSubtitle, subtitle.Get(), row.GetPadded(-8.0f).GetFromBottom(12.0f));
-      ++shown;
+    }
+
+    // The tray: as many model rows as fit under the expanded post. Styled with the
+    // plug-in's own palette — a recessed dark panel, a theme-coloured accent bar on
+    // its left edge and hairline separators — so the sub-results read as part of the
+    // plugin instead of a foreign widget. (Opacity goes through WithOpacity(): the
+    // 4-argument IColor constructor is ARGB, so a small last argument means opaque.)
+    if (mExpanded >= 0 && mExpanded < static_cast<int>(mTones.size()))
+    {
+      const auto tray = trayArea();
+      // Fully opaque, using the plugin's own base black: the tray is a solid panel
+      // sitting on the plug-in's background, not a translucent wash over the rows.
+      g.FillRect(PluginColors::NAM_1, tray);
+      g.FillRect(accent().WithOpacity(0.55f), IRECT(tray.L, tray.T, tray.L + 2.0f, tray.B));
+
+      const IText modelName(12.0f, PluginColors::HELP_TEXT, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
+      const IText modelHint(10.0f, PluginColors::HELP_TEXT.WithOpacity(0.5f), "Roboto-Regular",
+                            EAlign::Far, EVAlign::Middle);
+      const int modelRows = visibleModelRows();
+      for (int m = mModelScroll; m < static_cast<int>(mCachedModels.size()) && m < mModelScroll + modelRows; ++m)
+      {
+        const auto& model = mCachedModels[static_cast<size_t>(m)];
+        const auto modelRow = modelRowArea(m);
+        // Separator under every row except the last visible one, so the list reads
+        // as a stack of items rather than one filled block.
+        if (m < mModelScroll + modelRows - 1)
+          g.DrawRect(COLOR_WHITE.WithOpacity(0.07f), IRECT(modelRow.L, modelRow.B, modelRow.R, modelRow.B + 1.0f), nullptr, 1.0f);
+        const auto textArea = modelRow.GetPadded(-8.0f);
+        g.DrawText(modelName, model.name.c_str(), textArea);
+        g.DrawText(modelHint, "click to download", textArea);
+      }
+
+      if (static_cast<int>(mCachedModels.size()) == 0)
+      {
+        const IText trayHint(11.0f, PluginColors::HELP_TEXT.WithOpacity(0.5f), "Roboto-Regular",
+                             EAlign::Near, EVAlign::Middle);
+        g.DrawText(trayHint, mCachedModelsForToneId >= 0 ? "No models in this post" : "Loading models...", tray);
+      }
+      else if (maxModelScrollRow() > 0)
+        drawTrayIndicator(g, tray);
     }
 
     if (mTones.empty())
@@ -206,8 +272,8 @@ public:
       const IText hint(13.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Middle);
       g.DrawText(hint, "Type a search query above and press Enter", list);
     }
-    else if (static_cast<int>(mTones.size()) > rows)
-      drawScrollIndicator(g, list, rows);
+    else if (maxScrollRow() > 0)
+      drawScrollIndicator(g, list);
 
     const IText statusText(11.0f, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Middle);
     g.DrawText(statusText, statusLine().c_str(), statusArea());
@@ -237,16 +303,27 @@ public:
       return;
     }
 
-    // Screen row i is buffer row mScrollRow + i: the click must download the tone
-    // the user is looking at, not the head of the buffer.
-    for (int i = 0; i < visibleRowCount(); ++i)
+    // Expanded post: its model tray is clicked to download a specific model.
+    if (mExpanded >= 0 && mExpanded < static_cast<int>(mTones.size()))
     {
-      const size_t bufferIndex = static_cast<size_t>(mScrollRow) + static_cast<size_t>(i);
-      if (bufferIndex >= mTones.size())
-        break;
+      const int modelRows = visibleModelRows();
+      for (int m = mModelScroll; m < static_cast<int>(mCachedModels.size()) && m < mModelScroll + modelRows; ++m)
+      {
+        if (modelRowArea(m).Contains(x, y))
+        {
+          startModelDownload(mCachedModels[static_cast<size_t>(m)]);
+          return;
+        }
+      }
+    }
+
+    // Any tone row toggles its post (expanding fetches its models; collapsing just
+    // closes the tray). The tone's own download is reached from its model tray.
+    for (int i = mScrollRow; i < mScrollRow + visibleRowCount() && i < static_cast<int>(mTones.size()); ++i)
+    {
       if (rowArea(i).Contains(x, y))
       {
-        startDownload(mTones[bufferIndex]);
+        toggleExpand(i);
         return;
       }
     }
@@ -262,6 +339,11 @@ private:
   enum : int { kTextEntryNone = 0, kApiKeyEntry = 1, kSearchEntry = 2 };
   static constexpr float kRowHeight = 42.0f;
   static constexpr float kRowStep = 48.0f;
+  static constexpr float kModelHeight = 34.0f;
+  static constexpr float kModelStep = 38.0f;
+  // How far the expanded post's model tray is inset from the tone rows, so the
+  // sub-results read as nested inside the post that opened them.
+  static constexpr float kTrayIndent = 12.0f;
 
   /** State shared between the UI thread and background workers. Workers only ever
    *  touch this state (never the control), so an in-flight job stays safe even if
@@ -277,11 +359,22 @@ private:
     bool append = false;                   // merge into the buffer instead of replacing it
     int page = 0;                          // page number the published results came from
     int totalCount = 0;
+    bool hasModels = false;
+    std::vector<tone3000::ModelItem> models; // one page of an expanded post's models
+    bool appendModels = false;               // merge into the post's model buffer
+    int modelPage = 0;                       // page number the published models came from
+    int modelTotalCount = 0;                 // server-side total for that post
+    int expandedToneId = -1;                 // which post these models belong to
+    // Model fetches are guarded by their own generation, so expanding a post does not
+    // cancel an in-flight tone search (and vice versa).
+    int modelGeneration = 0;
     std::string downloadedPath;
-    // In-flight search counter and a publish version. Together they let IsDirty()
-    // keep the panel redrawing (and pollResults() running) until every worker has
-    // reported back, so results launched on an idle panel are not missed.
-    std::atomic<int> searchInFlight{0};
+    // In-flight counters, one per kind of fetch. They do two jobs: IsDirty() keeps the
+    // panel redrawing (and pollResults() running) until every worker reports back, and
+    // the paging helpers refuse to launch a second page while one is still in flight.
+    // Only workers touch them, so a UI-thread flag cannot be cleared early.
+    std::atomic<int> tonesInFlight{0};
+    std::atomic<int> modelsInFlight{0};
     std::atomic<int> resultVersion{0};
   };
 
@@ -301,17 +394,99 @@ private:
   }
   IRECT listArea() const { return contentArea().GetReducedFromTop(95.0f).GetReducedFromBottom(34.0f); }
   IRECT statusArea() const { return contentArea().GetFromBottom(26.0f); }
+
+  /** Screen rect of tone row @p index inside the scroll window. */
   IRECT rowArea(int index) const
   {
     const auto list = listArea();
-    return IRECT(list.L, list.T + index * kRowStep, list.R, list.T + index * kRowStep + kRowHeight);
+    const int top = list.T + (index - mScrollRow) * kRowStep;
+    return IRECT(list.L, top, list.R, top + kRowHeight);
   }
   int visibleRowCount() const { return static_cast<int>(listArea().H() / kRowStep); }
+
+  int modelCount() const
+  {
+    return mExpanded >= 0 && mExpanded < static_cast<int>(mTones.size())
+             ? static_cast<int>(mCachedModels.size()) : 0;
+  }
+
+  /** Height left under the open post for its models. */
+  float traySpace() const
+  {
+    if (mExpanded < 0 || mExpanded >= static_cast<int>(mTones.size()))
+      return 0.0f;
+    return std::max(0.0f, listArea().B - rowArea(mExpanded).B);
+  }
+
+  /** How many model rows the tray shows at once. */
+  int visibleModelRows() const
+  {
+    return static_cast<int>(traySpace() / kModelStep);
+  }
+
+  /** Last model row the tray's own scroll window can sit on. */
+  int maxModelScrollRow() const
+  {
+    return std::max(0, modelCount() - visibleModelRows());
+  }
+
+  /** Move the tray's scroll window, clamped to the loaded models. Reaching its end
+   *  pulls the post's next page. */
+  bool scrollToModel(int row)
+  {
+    if (mCachedModels.empty())
+      return false;
+    const int clamped = std::clamp(row, 0, maxModelScrollRow());
+    if (clamped == mModelScroll)
+      return false;
+    mModelScroll = clamped;
+    SetDirty(true);
+    maybeLoadMoreModels();
+    return true;
+  }
+
+  /** The tray panel: an opaque, inset block hugging the post's models, from the
+   *  post's bottom edge down to the last loaded model (or the bottom of the list
+   *  when the post has more models than fit). Inset so it reads as nested inside
+   *  the post that opened it. */
+  IRECT trayArea() const
+  {
+    if (mExpanded < 0 || mExpanded >= static_cast<int>(mTones.size()))
+      return IRECT();
+    const auto list = listArea();
+    const float top = rowArea(mExpanded).B;
+    const float wanted = std::max(kModelStep, static_cast<float>(mCachedModels.size()) * kModelStep);
+    return IRECT(list.L + kTrayIndent, top, list.R, top + std::min(traySpace(), wanted));
+  }
+
+  /** Whether a point lies inside the tray's own viewport, i.e. in the post's model
+   *  list rather than in the whole list. */
+  bool trayContains(float y) const
+  {
+    const auto tray = trayArea();
+    return tray.H() > 0.0f && y >= tray.T && y <= tray.B;
+  }
+
+  /** Screen rect of model row @p index inside the expanded post. Uses the tray's
+   *  geometry so the click test and the drawing agree. */
+  IRECT modelRowArea(int index) const
+  {
+    const auto tray = trayArea();
+    const auto top = tray.T + (index - mModelScroll) * kModelStep;
+    return IRECT(tray.L, top, tray.R, top + kModelHeight);
+  }
+
+  /** Rows the whole list occupies: one per tone plus the visible models of the
+   *  expanded post. The scroll window's floor is this minus the viewport. */
+  int totalRowCount() const
+  {
+    return static_cast<int>(mTones.size()) + visibleModelRows();
+  }
 
   /** Last row the scroll window can sit on without showing an empty row below it. */
   int maxScrollRow() const
   {
-    return std::max(0, static_cast<int>(mTones.size()) - visibleRowCount());
+    return std::max(0, totalRowCount() - visibleRowCount());
   }
 
   /** Move the scroll window, clamped to the loaded buffer. Returns whether the view
@@ -332,6 +507,11 @@ private:
 
   // --- drawing helpers ---
 
+  /** The plug-in's own accent colour. Taking it from the plugin (rather than the
+   *  static PluginColors constant) keeps the browser on the same theme as the knobs,
+   *  which the plugin can retint at runtime. */
+  IColor accent() { return PLUG()->GetThemeColor(); }
+
   /** Style for the inline edit box: opaque and on-theme, matching drawInputBar's
    *  fill so the field reads as part of the panel while it is being edited. */
   IText entryStyle() const
@@ -350,35 +530,56 @@ private:
     g.DrawText(hintText, "(click to edit)", inner);
   }
 
-  /** Thin position indicator on the right edge of the list, drawn only when the loaded
-   *  buffer is taller than the viewport, so scrolling reads as visible. */
-  void drawScrollIndicator(IGraphics& g, const IRECT& list, int rows) const
+  /** Thin position indicator on the right edge of the list, drawn only when the
+   *  scroll window can actually move, so scrolling reads as visible. */
+  // Not const: it reads the plugin's accent through GetDelegate(), which iPlug2 does
+  // not mark const.
+  void drawScrollIndicator(IGraphics& g, const IRECT& list)
   {
-    const auto track = IRECT(list.R - 5.0f, list.T, list.R, list.B);
-    g.FillRect(IColor(255, 255, 255, 40), track);
-
-    const int total = static_cast<int>(mTones.size());
     const int maxScroll = maxScrollRow();
-    const float thumbHeight = std::max(16.0f, track.H() * static_cast<float>(rows) / static_cast<float>(total));
-    const float top = maxScroll > 0
-                        ? track.T + (track.H() - thumbHeight) * static_cast<float>(mScrollRow) / static_cast<float>(maxScroll)
-                        : track.T;
-    g.FillRect(PluginColors::NAM_THEMECOLOR, IRECT(track.L, top, track.R, top + thumbHeight));
+    if (maxScroll <= 0)
+      return;
+
+    // N.B. IColor is ARGB: an opacity has to go through WithOpacity(), never the
+    // alpha slot of the 4-argument constructor.
+    const auto track = IRECT(list.R - 5.0f, list.T, list.R, list.B);
+    g.FillRect(COLOR_WHITE.WithOpacity(0.12f), track);
+
+    const int totalRows = totalRowCount();
+    const float thumbHeight = std::max(16.0f, track.H() * static_cast<float>(visibleRowCount()) / static_cast<float>(totalRows));
+    const float top = track.T + (track.H() - thumbHeight) * static_cast<float>(mScrollRow) / static_cast<float>(maxScroll);
+    g.FillRect(accent().WithOpacity(0.7f), IRECT(track.L, top, track.R, top + thumbHeight));
   }
 
-  /** Status line plus where the scroll window sits inside the loaded buffer, so the
-   *  paging behaviour is visible rather than implied. */
+  /** The tray's own position indicator, on its right edge, drawn only when the tray
+   *  has more models than it shows — so its scrolling is visible as such. */
+  void drawTrayIndicator(IGraphics& g, const IRECT& tray)
+  {
+    const int maxScroll = maxModelScrollRow();
+    if (maxScroll <= 0)
+      return;
+
+    const auto track = IRECT(tray.R - 4.0f, tray.T, tray.R, tray.B);
+    g.FillRect(COLOR_WHITE.WithOpacity(0.12f), track);
+
+    const float thumbHeight = std::max(12.0f, track.H() * static_cast<float>(visibleModelRows()) / static_cast<float>(modelCount()));
+    const float top = track.T + (track.H() - thumbHeight) * static_cast<float>(mModelScroll) / static_cast<float>(maxScroll);
+    g.FillRect(accent().WithOpacity(0.7f), IRECT(track.L, top, track.R, top + thumbHeight));
+  }
+
+  /** Status line plus where the scroll window sits, so the paging behaviour is
+   *  visible rather than implied. */
   std::string statusLine() const
   {
     if (mTones.empty())
       return mStatus;
 
-    const int rows = visibleRowCount();
-    const int total = static_cast<int>(mTones.size());
+    const int totalRows = totalRowCount();
+    const int maxScroll = maxScrollRow();
     WDL_String line;
     line.SetFormatted(256, "%s | rows %d-%d of %d%s", mStatus.c_str(), mScrollRow + 1,
-                      std::min(mScrollRow + rows, total), total,
-                      total > rows ? " | scroll for more" : "");
+                      std::min(mScrollRow + visibleRowCount(), totalRows), totalRows,
+                      maxScroll > 0 ? " | scroll for more" : "");
     return line.Get();
   }
 
@@ -413,8 +614,9 @@ private:
         state->totalCount = 0;
     }
 
-    // Update the visible state on the UI thread right away. A fresh list must not keep
-    // the previous query's rows on screen, and its scroll window starts at the top.
+    // Update the visible state on the UI thread right away. A fresh list must not
+    // keep the previous query's rows on screen, and its scroll window starts at the
+    // top; any expanded post belongs to the old list and collapses with it.
     if (!append)
     {
       mTones.clear();
@@ -422,15 +624,21 @@ private:
       mScrollRow = 0;
       mLoadedPage = 0;
       mReachedEnd = false;
+      mExpanded = -1;
+      mModelScroll = 0;
+      mCachedModels.clear();
+      mCachedModelsForToneId = -1;
+      mLoadedModelPage = 0;
+      mTotalModelCount = 0;
+      mReachedModelEnd = false;
     }
     mStatus = status;
     SetDirty(true);
 
     if (!canFetch)
       return;
-    mLoadingMore = append; // mark a page in flight only once a request is actually sent
 
-    state->searchInFlight.fetch_add(1); // keep the panel dirty (and pollResults running) until the worker reports back
+    state->tonesInFlight.fetch_add(1); // keeps the panel dirty until the worker reports back
 
     tone3000::Tone3000Client client = mClient; // copy: the worker must not touch control members
     std::thread([state, client, query, page, append, generation]() mutable {
@@ -454,16 +662,17 @@ private:
             state->status = result.error;
         }
       }
-      state->resultVersion.fetch_add(1); // signal "a fetch finished" even if it was superseded, so the flag is reaped
-      state->searchInFlight.fetch_sub(1);
+      state->resultVersion.fetch_add(1); // signal "a fetch finished" even if it was superseded
+      state->tonesInFlight.fetch_sub(1);
     }).detach();
   }
 
   /** Pull the next page when the scroll window reaches the end of the loaded buffer.
-   *  Only one page is ever in flight, so a fast scroll cannot fan out requests. */
+   *  The in-flight counter refuses a second page while one is still running, so a fast
+   *  scroll cannot fan out requests. */
   void maybeLoadMore()
   {
-    if (mLoadingMore || mReachedEnd || mApiKey.empty() || mSearchQuery.empty())
+    if (mState->tonesInFlight.load() > 0 || mReachedEnd || mApiKey.empty() || mSearchQuery.empty())
       return;
     if (mScrollRow + visibleRowCount() < static_cast<int>(mTones.size()))
       return; // rows left to show from what is already loaded
@@ -472,7 +681,111 @@ private:
     fetchPage(mSearchQuery, mLoadedPage + 1, true);
   }
 
-  void startDownload(const tone3000::ToneItem& tone)
+  /** Expand/collapse the post at @p index. Expanding fetches its models in the
+   *  background (a small request, cached per post); collapsing only resets the view. */
+  void toggleExpand(int index)
+  {
+    if (index == mExpanded)
+    {
+      mExpanded = -1;
+      mModelScroll = 0;
+      SetDirty(true);
+      return;
+    }
+
+    const auto& tone = mTones[static_cast<size_t>(index)];
+    mExpanded = index;
+    mModelScroll = 0;
+    SetDirty(true);
+
+    if (mCachedModelsForToneId == tone.id)
+    {
+      // Models were fetched for this post before: show them straight from the cache
+      // instead of re-requesting them. Pull any page the cache never reached.
+      mStatus = std::to_string(mCachedModels.size()) + " models for \"" + tone.title + "\"";
+      SetDirty(true);
+      maybeLoadMoreModels();
+      return;
+    }
+
+    // A different post: drop the previous post's models and its paging state, so the
+    // tray shows its own loading state rather than another post's rows.
+    mCachedModels.clear();
+    mCachedModelsForToneId = -1;
+    mTotalModelCount = 0;
+    mLoadedModelPage = 0;
+    mReachedModelEnd = false;
+    fetchModelsPage(index, 1, false);
+  }
+
+  /** Pull the next page of the open post's models when its tray scroll reaches the
+   *  end of the loaded models. Same rule as the whole list: one page in flight. */
+  void maybeLoadMoreModels()
+  {
+    if (mState->modelsInFlight.load() > 0 || mReachedModelEnd || mExpanded < 0 || mApiKey.empty())
+      return;
+    if (mModelScroll + visibleModelRows() < static_cast<int>(mCachedModels.size()))
+      return; // models left to show from what is already loaded
+    if (mTotalModelCount > 0 && static_cast<int>(mCachedModels.size()) >= mTotalModelCount)
+      return; // every model of the post is already loaded
+    fetchModelsPage(mExpanded, mLoadedModelPage + 1, true);
+  }
+
+  /** Fetch one page of the post at @p index on a worker, replacing or appending to the
+   *  post's model buffer. Guarded by the model generation, which is separate from the
+   *  tone search's, so the two never cancel each other. */
+  void fetchModelsPage(int index, int page, bool append)
+  {
+    if (index < 0 || index >= static_cast<int>(mTones.size()))
+      return;
+    const auto& tone = mTones[static_cast<size_t>(index)];
+    auto state = mState;
+    int generation = 0;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      generation = ++state->modelGeneration;
+      state->hasModels = false;
+      state->models.clear();
+      state->appendModels = append;
+      state->modelPage = page;
+      state->expandedToneId = tone.id;
+      state->status = append ? std::string("Loading more models...")
+                             : std::string("Loading models for \"") + tone.title + "\"...";
+    }
+
+    mStatus = state->status;
+    SetDirty(true);
+
+    state->modelsInFlight.fetch_add(1);
+    tone3000::Tone3000Client client = mClient;
+    std::thread([state, client, tone, page, append, generation]() mutable {
+      std::string error;
+      auto result = client.modelsForTone(tone.id, page, error);
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (generation == state->modelGeneration)
+      {
+        state->hasModels = error.empty();
+        if (state->hasModels)
+        {
+          state->models = result.models;
+          if (result.totalCount > 0)
+            state->modelTotalCount = result.totalCount;
+          const int known = result.totalCount > 0 ? result.totalCount : static_cast<int>(result.models.size());
+          state->status = append
+                            ? (result.models.empty() ? std::string("No more models to load")
+                                                    : std::to_string(result.models.size()) + " more models loaded")
+                            : std::to_string(known) + " models for \"" + tone.title + "\"";
+        }
+        else
+          state->status = error;
+      }
+      state->resultVersion.fetch_add(1);
+      state->modelsInFlight.fetch_sub(1);
+    }).detach();
+  }
+
+  /** Download one specific model of the expanded post. */
+  void startModelDownload(const tone3000::ModelItem& model)
   {
     auto state = mState;
     {
@@ -480,27 +793,21 @@ private:
       if (state->downloadBusy)
         return; // one download at a time; the panel closes after a success
       state->downloadBusy = true;
-      state->status = "Downloading \"" + tone.title + "\"...";
+      state->status = "Downloading \"" + model.name + "\"...";
     }
 
     tone3000::Tone3000Client client = mClient;
-    std::thread([state, client, tone]() mutable {
+    std::thread([state, client, model]() mutable {
       std::string error;
-      auto models = client.modelsForTone(tone.id, error);
-      std::lock_guard<std::mutex> lock(state->mutex);
-      state->downloadBusy = false;
-      if (models.empty())
-      {
-        state->status = error.empty() ? "No downloadable models found" : error;
-        return;
-      }
-
-      std::string fileName = tone3000::Tone3000Client::sanitizeFileName(models[0].name);
+      std::string fileName = tone3000::Tone3000Client::sanitizeFileName(model.name);
       if (fileName.size() < 4 || fileName.compare(fileName.size() - 4, 4, ".nam") != 0)
         fileName += ".nam";
       const std::string destination = modelDirectory() + "/" + fileName;
 
-      if (client.downloadModel(models[0].url, destination, error))
+      const bool ok = client.downloadModel(model.url, destination, error);
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->downloadBusy = false;
+      if (ok)
       {
         state->downloadedPath = destination;
         state->status = "Downloaded " + fileName;
@@ -543,9 +850,46 @@ private:
       if (state->totalCount > 0)
         mTotalCount = state->totalCount;
       mLoadedPage = state->page;
+      // A fresh list invalidates any expanded post and its cached models: the post
+      // may not exist in the new buffer, and stale models would show under a row
+      // that is no longer that tone.
+      mExpanded = -1;
+      mModelScroll = 0;
+      mCachedModels.clear();
+      mCachedModelsForToneId = -1;
+      mLoadedModelPage = 0;
+      mTotalModelCount = 0;
+      mReachedModelEnd = false;
       listApplied = true;
     }
-    mLoadingMore = false; // this fetch is done, whatever it published
+    if (state->hasModels)
+    {
+      state->hasModels = false;
+      // Only the post that is open now may take these models: a superseded page, or a
+      // page for a post the user has since collapsed, is dropped.
+      if (mExpanded >= 0 && state->expandedToneId == mTones[static_cast<size_t>(mExpanded)].id)
+      {
+        const bool append = state->appendModels;
+        if (append)
+          mCachedModels.insert(mCachedModels.end(), state->models.begin(), state->models.end());
+        else
+        {
+          mCachedModels = state->models;
+          mModelScroll = 0; // a fresh page starts the tray's window at its top
+        }
+        if (append && state->models.empty())
+          mReachedModelEnd = true; // the API has nothing past what is loaded
+        if (state->modelTotalCount > 0)
+          mTotalModelCount = state->modelTotalCount;
+        mLoadedModelPage = state->modelPage;
+        mCachedModelsForToneId = state->expandedToneId;
+        // When the tray already shows every loaded model, its scroll cannot fire, so
+        // the post's remaining pages are pulled here instead — otherwise a tall panel
+        // would never reach models past the first page.
+        maybeLoadMoreModels();
+      }
+      listApplied = true;
+    }
     mAppliedResultVersion = state->resultVersion.load(); // mark everything published as applied
     if (statusChanged || listApplied)
       SetDirty(true); // one-shot redraw; a stale flag would spin the UI at 60 fps
@@ -622,8 +966,14 @@ private:
   int mTotalCount = 0;
   int mScrollRow = 0;        // first loaded row shown at the top of the list
   int mLoadedPage = 0;       // last API page merged into the buffer
-  bool mLoadingMore = false; // a page fetch is in flight, so scrolling stacks no requests
   bool mReachedEnd = false;  // the API reported nothing past the loaded buffer
+  int mExpanded = -1;        // list index whose model tray is open, or -1
+  int mModelScroll = 0;      // first model row shown inside the tray
+  std::vector<tone3000::ModelItem> mCachedModels; // every page of the expanded post, in order
+  int mCachedModelsForToneId = -1;                // which tone the cache holds
+  int mLoadedModelPage = 0;      // last API page merged into the post's model buffer
+  int mTotalModelCount = 0;      // server-side model count for the expanded post
+  bool mReachedModelEnd = false; // the API reported nothing past the loaded models
   std::string mStatus = "Type a search query and press Enter";
   bool mWillHide = false;
   int mTextEntryTarget = kTextEntryNone; // which bar owns the open text entry (UI thread only)

@@ -16,6 +16,7 @@ namespace tone3000
     std::string title;
     std::string gear;   // comma-separated gear names, from the API's "makes" field
     int downloads = 0;
+    int modelsCount = 0; // models inside this tone's post; the browser row's expand hint
   };
 
   struct ModelItem
@@ -30,6 +31,15 @@ namespace tone3000
     std::vector<ToneItem> tones;
     int totalCount = 0; // server-side match count, surfaced in the UI status line
     std::string error;  // empty on success
+  };
+
+  /** One page of a tone's models, plus the server-side total so the caller can tell
+   *  when it has loaded every model of the post. */
+  struct ToneModelResult
+  {
+    std::vector<ModelItem> models;
+    int totalCount = 0;
+    std::string error;
   };
 
   /** Thin, synchronous client for the Tone3000 Tone API.
@@ -49,8 +59,10 @@ namespace tone3000
     /** Search the tone library. Returns whatever the API sent back; @p error is set on failure. */
     ToneSearchResult searchTones(const std::string& query, int page = 1);
 
-    /** List the downloadable .NAM models belonging to a tone. */
-    std::vector<ModelItem> modelsForTone(int toneId, std::string& error);
+    /** One page of the downloadable .NAM models belonging to a tone. The API pages at
+     *  its own page size, so @p totalCount lets a caller keep loading until the post
+     *  is exhausted. */
+    ToneModelResult modelsForTone(int toneId, int page, std::string& error);
 
     /** Download @p url to @p destinationPath (parent directories are created as needed). */
     bool downloadModel(const std::string& url, const std::string& destinationPath, std::string& error);

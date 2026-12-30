@@ -36,6 +36,10 @@
 #endif
 #define PLUG_WIDTH 600
 #define PLUG_HEIGHT 400
+// The Tone3000 browser page scrolls both its result list and the open post's model
+// tray, so the window is made this much taller while that page is open and put back
+// to PLUG_HEIGHT when it closes.
+#define PLUG_BROWSER_HEIGHT 560
 #define PLUG_FPS 60
 #define PLUG_SHARED_RESOURCES 0
 #define PLUG_HOST_RESIZE 0

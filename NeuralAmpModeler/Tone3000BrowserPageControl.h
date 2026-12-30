@@ -92,6 +92,9 @@ public:
     {
       mHide = false;
       ForAllChildrenFunc([](int childIdx, IControl* pChild) { pChild->Hide(false); });
+      // This page scrolls two lists, so it asks for a taller window before drawing:
+      // the extra rows go to the result list and to the open post's tray.
+      ResizeForPage(true);
       // Reopening the panel starts the query fresh; fetchPage(false) resets the
       // buffer and its scroll window, and pollResults() drops any expanded post.
       fetchPage(mSearchQuery, 1, false);
@@ -108,11 +111,49 @@ public:
         if (progress > 1.0f)
         {
           pCaller->OnEndAnimation();
+          // Shrink only once the panel has finished fading out, so it does not jump to
+          // the smaller window in the middle of the fade.
+          if (mWillHide)
+            ResizeForPage(false);
           IContainerBase::Hide(mWillHide);
           GetUI()->SetAllControlsDirty();
         }
       },
       160);
+    SetDirty(true);
+  }
+
+  /** Ask the host for a window sized for this page: taller while it is open, back to
+   *  the plug-in's normal proportions once it closes. The host may decline the resize;
+   *  the page then simply draws in the window it already has, and closing restores the
+   *  normal size either way, so nothing depends on the host agreeing. */
+  void ResizeForPage(bool open)
+  {
+    IGraphics* pUI = GetUI();
+    if (pUI == nullptr)
+      return;
+
+    const int height = open ? PLUG_BROWSER_HEIGHT : PLUG_HEIGHT;
+    if (pUI->Width() == PLUG_WIDTH && pUI->Height() == height)
+      return;
+
+    pUI->Resize(PLUG_WIDTH, height, pUI->GetDrawScale(), true);
+  }
+
+  /** Follow every window resize: the page fills the window and all of its layout is
+   *  pure functions of GetRECT(), so only the close button needs repositioning.
+   *  N.B. the bounds are written straight to mRECT, never through SetRECT(): iPlug2's
+   *  SetRECT() calls OnResize(), so going through it here would recurse into this
+   *  function forever and exhaust the stack. */
+  void OnResize() override
+  {
+    IGraphics* pUI = GetUI();
+    if (pUI != nullptr)
+      mRECT = IRECT(0.0f, 0.0f, static_cast<float>(pUI->Width()), static_cast<float>(pUI->Height()));
+
+    if (IControl* closeButton = GetNamedChild("Close"))
+      closeButton->SetRECT(CornerButtonArea(GetRECT()));
+
     SetDirty(true);
   }
 

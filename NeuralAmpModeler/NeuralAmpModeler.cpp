@@ -281,7 +281,7 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
   GetParam(kHighCutPostNAM)->InitBool("High Cut Post", true);
   GetParam(kEQPostNAM)->InitBool("EQ Post", true);
   GetParam(kChannelMode)->InitEnum("Channel Mode", 0, {"Mono", "Stereo"});
-  GetParam(kInputBoost)->InitBool("Input Boost", false);
+  GetParam(kInputBoost)->InitEnum("Input Boost", 1, {"-12 dB", "Thru", "+12 dB"});
   GetParam(kMidiChannel)->InitEnum("MIDI Channel", 0,
                                    {"Omni", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13",
                                     "14", "15", "16"});
@@ -605,8 +605,8 @@ NeuralAmpModeler::NeuralAmpModeler(const InstanceInfo& info)
                              kCtrlTagCutFiltersButton);
     pGraphics->AttachControl(
       new NAMSwitchControl(ngToggleArea, kNoiseGateActive, "Noise Gate", style, switchHandleBitmap));
-    pGraphics->AttachControl(new NAMSwitchControl(inputBoostArea, kInputBoost, "Boost", style, switchHandleBitmap))
-      ->SetTooltip("Input boost: +12 dB after the input gain control");
+    pGraphics->AttachControl(new NAMBoostSwitchControl(inputBoostArea, kInputBoost, style, switchHandleBitmap))
+      ->SetTooltip("Input boost: -12 dB / Thru / +12 dB after the input gain control");
     pGraphics->AttachControl(new NAMSwitchControl(eqToggleArea, kEQActive, "EQ", style, switchHandleBitmap));
     pGraphics->AttachControl(
       new NAMToneStackSelectorControl(toneStackSelectorArea, kToneStackType, leftArrowSVG, rightArrowSVG,
@@ -1369,6 +1369,7 @@ std::string NeuralAmpModeler::_SerializeInternalPresetState() const
   state["current"] = mCurrentInternalPreset.load(std::memory_order_acquire);
   state["toneStackTypeSchema"] = 2;
   state["paramSchema"] = 1; // 0 = before NAMToggle fix, 1 = NAMToggle correctly serialized
+  state["inputBoostSchema"] = 1; // 0 = legacy bool boost (off/on), 1 = 3-position enum (-12 dB / Thru / +12 dB)
   state["midiCC"] = nlohmann::json::array();
   for (int cc = 0; cc < 128; ++cc)
     state["midiCC"].push_back(mMidiCCToParam[cc]);
@@ -1410,6 +1411,9 @@ void NeuralAmpModeler::_UnserializeApplyInternalPresetState(const nlohmann::json
   // paramSchema < 1 means the bank was saved before the NAMToggle serialization was fixed.
   // In that case, even if paramCount == kNumParams, NAMToggle may have been written as 0.
   const bool hasCorrectNAMToggle = state.value("paramSchema", 0) >= 1;
+  // inputBoostSchema < 1 means the bank was saved before Input Boost became a 3-position enum.
+  // In that case the stored value is the legacy bool (0 = off, 1 = on) and must be remapped.
+  const bool hasEnumInputBoost = state.value("inputBoostSchema", 0) >= 1;
   // Restore global calibration settings (not part of individual presets)
   mApplyingInternalPreset.store(true, std::memory_order_release);
   if (state.contains("globalCalibrateInput"))
@@ -1502,6 +1506,13 @@ void NeuralAmpModeler::_UnserializeApplyInternalPresetState(const nlohmann::json
 
           if (!hasCorrectNAMToggle)
             preset.paramValues[kNAMToggle] = 1.0;
+        }
+
+        if (!hasEnumInputBoost && oldParamCount > kInputBoost)
+        {
+          // Legacy bank saved before Input Boost became a 3-position enum: the stored value is the
+          // old bool, where off (0) means no boost -> Thru (1) and on (1) means the +12 dB Boost (2).
+          preset.paramValues[kInputBoost] = (preset.paramValues[kInputBoost] >= 0.5) ? 2.0 : 1.0;
         }
 
         if (p.contains("channelMode"))
@@ -3535,8 +3546,9 @@ void NeuralAmpModeler::_SetInputGain()
   {
     inputGainDB += GetParam(kInputCalibrationLevel)->Value() - mModel->GetInputLevel();
   }
-  if (GetParam(kInputBoost)->Bool())
-    inputGainDB += 12.0;
+  // 3-position boost switch: -12 dB / Thru (0) / +12 dB, default Thru
+  const int boostIdx = GetParam(kInputBoost)->Int();
+  inputGainDB += (boostIdx - 1) * 12.0;
   mInputGain = DBToAmp(inputGainDB);
 }
 

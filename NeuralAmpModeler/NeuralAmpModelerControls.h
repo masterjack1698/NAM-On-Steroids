@@ -1152,13 +1152,74 @@ public:
     g.DrawBitmap(mBitmap, r, 0, 0, nullptr);
   }
 
-private:
+protected:
   IRECT GetMidiLearnBadgeArea() const
   {
     if (!mLabelBounds.Empty())
       return mLabelBounds.GetCentredInside(44.0f, 14.0f);
 
     return mRECT.GetFromBottom(18.0f).GetCentredInside(44.0f, 14.0f);
+  }
+};
+
+// The 3-position Input Boost switch. Clicking jumps straight to the state nearest the
+// click instead of cycling through every position, so a click can never sweep past the
+// +12 dB Boost, and the label under the switch follows the selected state.
+class NAMBoostSwitchControl : public NAMSwitchControl
+{
+public:
+  NAMBoostSwitchControl(const IRECT& bounds, int paramIdx, const IVStyle& style, IBitmap bitmap)
+  : NAMSwitchControl(bounds, paramIdx, "Boost", style, bitmap)
+  {
+  }
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  {
+    if (HandleMidiLearnBadgeClick(this, GetMidiLearnBadgeArea(), x, y, GetParamIdx()))
+      return;
+
+    if (mod.R && PLUG()->IsMidiAssignableParam(GetParamIdx()))
+    {
+      OpenMidiCCMenu(this, GetParamIdx());
+      return;
+    }
+
+    const int numStates = mNumStates;
+    double rel = (mWidgetBounds.W() > 0.0) ? (x - mWidgetBounds.L) / mWidgetBounds.W() : 0.0;
+    if (rel < 0.0) rel = 0.0;
+    if (rel > 1.0) rel = 1.0;
+    int idx = (int)(rel * numStates);
+    if (idx < 0) idx = 0;
+    if (idx > numStates - 1) idx = numStates - 1;
+
+    // Aim the slide at the clicked position rather than the next state, so a jump
+    // never travels through the positions in between.
+    const int currentIdx = GetSelectedIdx();
+    mStartRect = mWidgetBounds.SubRect(mDirection, numStates, currentIdx);
+    mEndRect = mWidgetBounds.SubRect(mDirection, numStates, idx);
+
+    mMouseDown = true;
+    SetValueFromUserInput(idx / (double)(numStates - 1));
+  }
+
+  void DrawLabel(IGraphics& g) override
+  {
+    if (mLabelBounds.H() && mStyle.showLabel)
+    {
+      IBlend blend = GetBlend();
+      g.DrawText(mStyle.labelText, GetStateLabel(), mLabelBounds, &blend);
+    }
+  }
+
+protected:
+  const char* GetStateLabel() const
+  {
+    switch (GetSelectedIdx())
+    {
+      case 0:  return "-12dB";
+      case 1:  return "Thru 0dB";
+      default: return "+12 dB";
+    }
   }
 };
 

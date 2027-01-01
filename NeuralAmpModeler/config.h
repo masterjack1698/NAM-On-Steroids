@@ -1,7 +1,11 @@
 #define PLUG_NAME "NAM On Steroids"
 #define PLUG_MFR "The Tone Scientist"
+// This fork stays on the upstream version number and marks its own changes with an "-AI" suffix,
+// so the version string never collides with an upstream release. Serialized states written by this
+// fork carry the suffix, which is how an unserializer tells an AI-variant state from an upstream
+// one. PLUG_VERSION_HEX keeps the plain numeric version for hosts that need it.
 #define PLUG_VERSION_HEX 0x00020306
-#define PLUG_VERSION_STR "2.3.6"
+#define PLUG_VERSION_STR "2.3.6-AI"
 #define NAM_GITHUB_REPO "DLC86/NAM-On-Steroids"
 #define NAM_GITHUB_URL "https://github.com/" NAM_GITHUB_REPO
 #define PLUG_UNIQUE_ID '1YEo'

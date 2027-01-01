@@ -8,7 +8,7 @@ set(NAM_CORE_ROOT "${PROJECT_ROOT}/NeuralAmpModelerCore")
 set(AUDIO_DSP_TOOLS_ROOT "${PROJECT_ROOT}/AudioDSPTools")
 
 file(STRINGS "${PLUGIN_ROOT}/config.h" PLUG_VERSION_LINE REGEX "^#define PLUG_VERSION_STR ")
-string(REGEX REPLACE "^#define PLUG_VERSION_STR \"([0-9]+\\.[0-9]+\\.[0-9]+)\".*$" "\\1" PLUG_VERSION "${PLUG_VERSION_LINE}")
+string(REGEX REPLACE "^#define PLUG_VERSION_STR \"([0-9]+\\.[0-9]+\\.[0-9]+).*" "\\1" PLUG_VERSION "${PLUG_VERSION_LINE}")
 
 project(NAMOnSteroids-Linux VERSION ${PLUG_VERSION})
 

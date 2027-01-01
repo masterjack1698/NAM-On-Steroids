@@ -28,6 +28,19 @@ void _RemapLegacyToneStackTypeConfig(nlohmann::json& config)
   config["ToneStack Type"] = RemapLegacyToneStackTypeIndex(static_cast<int>(std::lround(config["ToneStack Type"].get<double>())));
 }
 
+// Input Boost is a 3-position enum (-12 dB / Thru / +12 dB) in this AI variant. States saved by
+// the upstream plugin stored it as a bool: 0 = off, 1 = on. Map those onto the enum while
+// preserving the user's intent -- off means no boost, which is the neutral Thru position, and on
+// means the +12 dB Boost. A state that never had the key keeps the parameter default (Thru).
+void _RemapLegacyInputBoostConfig(nlohmann::json& config)
+{
+  if (!config.contains("Input Boost") || !config["Input Boost"].is_number())
+    return;
+
+  const double oldValue = config["Input Boost"].get<double>();
+  config["Input Boost"] = (oldValue >= 0.5) ? 2.0 : 1.0;
+}
+
 void NeuralAmpModeler::_UnserializeApplyConfig(nlohmann::json& config)
 {
   mApplyingInternalPreset.store(true, std::memory_order_release);
@@ -1062,6 +1075,10 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
   // trusted, fall back to the newest parser instead of guessing: every parser reads the model
   // and IR paths before their params, so the paths still come back and only the params can be
   // guessed wrong.
+  // This AI variant stamps its own states with the "-AI" suffix, so a state carrying the suffix
+  // was written by this fork and needs no legacy remapping. A state without it came from the
+  // upstream plugin (or an unreadable version string) and gets the legacy bool->enum remap.
+  const bool isAIVariant = (versionStr.find("-AI") != std::string::npos);
   bool versionTrusted = false;
   _Version version(2, 3, 1);
   try
@@ -1146,6 +1163,8 @@ int NeuralAmpModeler::_UnserializeStateWithKnownVersion(const iplug::IByteChunk&
   }
   if (!(version >= _Version(2, 2, 0)))
     _RemapLegacyToneStackTypeConfig(config);
+  if (!isAIVariant)
+    _RemapLegacyInputBoostConfig(config);
   _UnserializeApplyConfig(config);
   return pos;
 }
@@ -1155,6 +1174,7 @@ int NeuralAmpModeler::_UnserializeStateWithUnknownVersion(const iplug::IByteChun
   nlohmann::json config;
   int pos = _GetConfigFrom_Earlier(chunk, startPos, config);
   _RemapLegacyToneStackTypeConfig(config);
+  _RemapLegacyInputBoostConfig(config);
   _UnserializeApplyConfig(config);
   return pos;
 }

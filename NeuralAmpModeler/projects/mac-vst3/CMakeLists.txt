@@ -71,7 +71,7 @@ foreach(lib pluginterfaces public_sdk_common sdk)
     "${VST3_SDK_ROOT}/public.sdk/source/common"
     "${VST3_SDK_ROOT}/public.sdk/source/vst"
     "${VST3_SDK_ROOT}/public.sdk/source/main")
-  target_compile_options(${lib} PRIVATE -stdlib=libc++)
+  target_compile_options(${lib} PRIVATE -stdlib=libc++ -fvisibility=hidden)
   target_compile_definitions(${lib} PRIVATE VST3_API)
 endforeach()
 target_link_libraries(sdk PUBLIC pluginterfaces public_sdk_common)
@@ -165,4 +165,9 @@ target_link_libraries(NAMOnSteroids PRIVATE sdk Threads::Threads
   "-framework Cocoa" "-framework Carbon" "-framework CoreFoundation" "-framework QuartzCore" "-framework Metal" "-framework CoreText;-framework Accelerate")
 target_compile_options(NAMOnSteroids PRIVATE
   -stdlib=libc++ -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
-  -Wno-deprecated-declarations $<$<COMPILE_LANGUAGE:CXX>:-include cstdlib> $<$<CONFIG:Release>:-O3>)
+  -Wno-deprecated-declarations $<$<COMPILE_LANGUAGE:CXX>:-include cstdlib> $<$<CONFIG:Release>:-O3>
+  # Xcode Release defaults that plain CMake misses: hidden visibility (only the 3
+  # VST3 entry points stay exported — they carry explicit visibility("default"))
+  # and dead-code stripping. Closes the __LINKEDIT and __TEXT bloat vs the Xcode build.
+  -fvisibility=hidden)
+target_link_options(NAMOnSteroids PRIVATE "-Wl,-dead_strip")
